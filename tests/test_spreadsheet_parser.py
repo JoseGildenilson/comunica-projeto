@@ -252,3 +252,59 @@ def test_parse_excel_partial_headers_and_short_row():
     assert parsed.rows[0].equipment_type == "NOTEBOOK"
     assert parsed.rows[0].location == "GERAL"
     assert parsed.rows[0].patrimony_number is None
+
+
+def test_map_headers_two_phase_no_false_positives():
+    headers = ["ID", "LOCALIZACAO", "IP", "TIPO", "INFORMACOES", "RESPONSAVEL"]
+    mapping = _map_headers(headers)
+    assert mapping == {
+        "location": 1,
+        "ip_address": 2,
+        "equipment_type": 3,
+    }
+    assert "mac_address" not in mapping
+    assert "serial_number" not in mapping
+
+
+def test_map_headers_phase_two_long_patterns():
+    # Testa correspondência na fase 2 para cabeçalhos longos contendo padrões >= 5
+    headers = [
+        "LOCALIZACAO DO BEM",
+        "CATEGORIA DE PRODUTO",
+        "NUMERO DO PATRIMONIO",
+        "OBSERVACOES GERAIS",
+    ]
+    mapping = _map_headers(headers)
+    assert mapping["location"] == 0
+    assert mapping["equipment_type"] == 1
+    assert mapping["patrimony_number"] == 2
+    assert mapping["notes"] == 3
+
+
+def test_parse_spreadsheet_binary_xls_rejected():
+    with pytest.raises(ValueError, match="Formato .xls binário não é suportado"):
+        parse_spreadsheet(b"fake xls data", "antigo.xls")
+
+
+def test_parse_csv_multiline_cell_quoted():
+    csv_content = (
+        'TIPO;LOCALIZAÇÃO;SITUAÇÃO;DESCRIÇÃO;Nº PATRIMÔNIO;OBSERVAÇÕES\n'
+        'DESKTOP;CTM;EM USO;Dell Optiplex;PAT-999;"Linha 1\n\nLinha 2 com quebra"\n'
+    )
+    parsed = parse_spreadsheet(csv_content.encode("utf-8"), "multiline.csv")
+    assert len(parsed.rows) == 1
+    assert parsed.rows[0].notes == "Linha 1\n\nLinha 2 com quebra"
+    assert parsed.rows[0].has_real_description is True
+
+
+def test_parse_csv_leading_empty_lines():
+    csv_content = "\n\n   \n\nTIPO;LOCALIZAÇÃO\nDESKTOP;CTM\n"
+    parsed = parse_spreadsheet(csv_content.encode("utf-8"), "leading_blanks.csv")
+    assert len(parsed.rows) == 1
+    assert parsed.rows[0].equipment_type == "DESKTOP"
+
+
+def test_parse_csv_delimiters_only_raises():
+    csv_content = ";;;\n;;;\n"
+    with pytest.raises(ValueError, match="O arquivo CSV está vazio"):
+        parse_spreadsheet(csv_content.encode("utf-8"), "blanks.csv")
