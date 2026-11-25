@@ -10,10 +10,13 @@ vi.mock('../hooks/useAuth', () => ({
 }));
 
 vi.mock('../components/ManageTagsModal', () => ({
-  ManageTagsModal: ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) =>
+  ManageTagsModal: ({ isOpen, onClose, onTagsUpdated }: { isOpen: boolean; onClose: () => void; onTagsUpdated?: () => void }) =>
     isOpen ? (
       <div data-testid="mock-tags-modal">
         <span>Modal de Tags Aberto</span>
+        <button onClick={onTagsUpdated} data-testid="update-tags-btn">
+          Atualizar Tags
+        </button>
         <button onClick={onClose} data-testid="close-tags-modal-btn">
           Fechar Tags
         </button>
@@ -202,6 +205,24 @@ describe('SideMenu', () => {
     fireEvent.click(closeTagsBtn);
 
     expect(screen.queryByTestId('mock-tags-modal')).not.toBeInTheDocument();
+  });
+
+  it('dispara evento tags-updated ao atualizar tags pelo modal', () => {
+    const listener = vi.fn();
+    window.addEventListener('tags-updated', listener);
+
+    renderComponent('/dashboard');
+
+    fireEvent.click(screen.getByTestId('toggle-menu-btn'));
+    fireEvent.click(screen.getByTestId('manage-tags-menu-item'));
+
+    expect(screen.getByTestId('mock-tags-modal')).toBeInTheDocument();
+
+    const updateTagsBtn = screen.getByTestId('update-tags-btn');
+    fireEvent.click(updateTagsBtn);
+
+    expect(listener).toHaveBeenCalled();
+    window.removeEventListener('tags-updated', listener);
   });
 
   it('executa logout chamando logout() e redirecionando para /login', async () => {

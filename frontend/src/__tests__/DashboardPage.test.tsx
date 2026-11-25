@@ -30,7 +30,12 @@ describe('Página DashboardPage', () => {
       role: 'tecnico',
       is_active: true,
     });
-    (dashboardApi.getMetrics as ReturnType<typeof vi.fn>).mockResolvedValue({});
+    (dashboardApi.getMetrics as ReturnType<typeof vi.fn>).mockResolvedValue({
+      equipments_total: 15,
+      equipments_in_maintenance: 2,
+      equipments_in_use: 10,
+      equipments_idle: 3,
+    });
 
     render(
       <AuthProvider>
@@ -46,6 +51,10 @@ describe('Página DashboardPage', () => {
       expect(screen.getByTestId('equipamentos-card')).toBeInTheDocument();
       expect(screen.getByText('Equipamentos')).toBeInTheDocument();
       expect(screen.getByText('Acessar Inventário')).toBeInTheDocument();
+      expect(screen.getByTestId('kpi-total')).toBeInTheDocument();
+      expect(screen.getByTestId('kpi-in-use')).toBeInTheDocument();
+      expect(screen.getByTestId('kpi-in-maintenance')).toBeInTheDocument();
+      expect(screen.getByTestId('kpi-idle')).toBeInTheDocument();
     });
 
     // Abrir Menu Lateral (RN-01)

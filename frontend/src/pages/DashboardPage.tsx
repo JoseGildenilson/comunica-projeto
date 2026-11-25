@@ -1,7 +1,22 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { SideMenu } from '../components/SideMenu';
-import { HardDrive, ArrowRight, Shield } from 'lucide-react';
+import { AnimatedCounter } from '../components/AnimatedCounter';
+import { AlertBanner } from '../components/AlertBanner';
+import { dashboardApi } from '../api/dashboardApi';
+import { DashboardMetrics } from '../types/dashboard';
+import { formatApiError } from '../utils/errorUtils';
+import {
+  HardDrive,
+  ArrowRight,
+  Shield,
+  Activity,
+  Wrench,
+  CheckCircle,
+  Clock,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 
 export const DashboardPage: React.FC = () => {
@@ -9,6 +24,27 @@ export const DashboardPage: React.FC = () => {
   const navigate = useNavigate();
 
   const isTecnico = user?.role === 'tecnico';
+
+  const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const fetchMetrics = async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await dashboardApi.getMetrics();
+      setMetrics(data);
+    } catch (err) {
+      setError(formatApiError(err, 'Erro ao carregar métricas do painel.'));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchMetrics();
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#121212] text-[#E0E0E0] font-sans antialiased flex flex-col selection:bg-zinc-800 selection:text-white">
@@ -28,6 +64,15 @@ export const DashboardPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
+          <button
+            onClick={fetchMetrics}
+            disabled={loading}
+            aria-label="Atualizar métricas"
+            className="p-1.5 rounded-lg bg-[#121212] border border-[#333333] text-[#9E9E9E] hover:text-white hover:bg-[#2A2A2A] transition-colors disabled:opacity-50 cursor-pointer"
+            title="Recarregar indicadores"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+          </button>
           <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-[#121212] border border-[#333333] rounded-lg text-xs">
             <span className="text-[#E0E0E0] font-medium font-mono">
               {user?.email ? user.email.split('@')[0] : 'Usuário'}
@@ -41,6 +86,14 @@ export const DashboardPage: React.FC = () => {
 
       {/* Conteúdo Principal */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-6 py-8 space-y-8">
+        {error && (
+          <AlertBanner
+            type="error"
+            message={error}
+            onClose={() => setError(null)}
+          />
+        )}
+
         {/* Banner de Boas-Vindas */}
         <div className="p-6 rounded-xl bg-[#1E1E1E] border border-[#333333] shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4 animate-fade-in">
           <div>
@@ -58,6 +111,89 @@ export const DashboardPage: React.FC = () => {
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               Sistema Operacional
             </span>
+          </div>
+        </div>
+
+        {/* Indicadores / KPIs */}
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 animate-fade-in" data-testid="dashboard-kpis">
+          {/* Total de Equipamentos */}
+          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+            <div className="flex items-center justify-between text-[#9E9E9E]">
+              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Total de Ativos</span>
+              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-blue-400">
+                <HardDrive className="w-4 h-4" />
+              </div>
+            </div>
+            <div>
+              <div className="text-3xl font-extrabold text-white font-mono" data-testid="kpi-total">
+                {loading ? (
+                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                ) : (
+                  <AnimatedCounter value={metrics?.equipments_total ?? 0} />
+                )}
+              </div>
+              <p className="text-[11px] text-[#757575] mt-1">Equipamentos catalogados</p>
+            </div>
+          </div>
+
+          {/* Em Uso */}
+          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+            <div className="flex items-center justify-between text-[#9E9E9E]">
+              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Em Operação</span>
+              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-emerald-400">
+                <CheckCircle className="w-4 h-4" />
+              </div>
+            </div>
+            <div>
+              <div className="text-3xl font-extrabold text-emerald-400 font-mono" data-testid="kpi-in-use">
+                {loading ? (
+                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                ) : (
+                  <AnimatedCounter value={metrics?.equipments_in_use ?? 0} />
+                )}
+              </div>
+              <p className="text-[11px] text-[#757575] mt-1">Alocados e em uso</p>
+            </div>
+          </div>
+
+          {/* Em Manutenção */}
+          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+            <div className="flex items-center justify-between text-[#9E9E9E]">
+              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Em Manutenção</span>
+              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-amber-400">
+                <Wrench className="w-4 h-4" />
+              </div>
+            </div>
+            <div>
+              <div className="text-3xl font-extrabold text-amber-400 font-mono" data-testid="kpi-in-maintenance">
+                {loading ? (
+                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                ) : (
+                  <AnimatedCounter value={metrics?.equipments_in_maintenance ?? 0} />
+                )}
+              </div>
+              <p className="text-[11px] text-[#757575] mt-1">Intervenções abertas</p>
+            </div>
+          </div>
+
+          {/* Ocioso */}
+          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+            <div className="flex items-center justify-between text-[#9E9E9E]">
+              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Ociosos</span>
+              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-purple-400">
+                <Clock className="w-4 h-4" />
+              </div>
+            </div>
+            <div>
+              <div className="text-3xl font-extrabold text-purple-400 font-mono" data-testid="kpi-idle">
+                {loading ? (
+                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                ) : (
+                  <AnimatedCounter value={metrics?.equipments_idle ?? 0} />
+                )}
+              </div>
+              <p className="text-[11px] text-[#757575] mt-1">Disponíveis em estoque</p>
+            </div>
           </div>
         </div>
 
@@ -126,7 +262,7 @@ export const DashboardPage: React.FC = () => {
           /* Visão do Colaborador */
           <div className="p-8 rounded-xl bg-[#1E1E1E] border border-[#333333] text-center space-y-3">
             <div className="w-12 h-12 rounded-full bg-[#121212] border border-[#333333] flex items-center justify-center text-[#E0E0E0] mx-auto">
-              <HardDrive className="w-6 h-6" />
+              <Activity className="w-6 h-6" />
             </div>
             <h3 className="text-base font-bold text-white">Portal de Ativos Corporativos</h3>
             <p className="text-xs text-[#9E9E9E] max-w-md mx-auto leading-relaxed">
