@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MemoryRouter, Routes, Route } from 'react-router-dom';
 import { AuthProvider } from '../context/AuthContext';
 import { DashboardPage } from '../pages/DashboardPage';
@@ -23,7 +23,11 @@ vi.mock('../api/dashboardApi', () => ({
 }));
 
 describe('Página DashboardPage', () => {
-  it('Renderiza visão de Técnico com card de acesso a equipamentos e item de menu', async () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('Renderiza visão de Técnico com card de acesso a equipamentos, KPIs e item de menu', async () => {
     (authApi.getMe as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: 1,
       email: 'tecnico@empresa.com',
@@ -57,6 +61,8 @@ describe('Página DashboardPage', () => {
       expect(screen.getByTestId('kpi-idle')).toBeInTheDocument();
     });
 
+    expect(dashboardApi.getMetrics).toHaveBeenCalledTimes(1);
+
     // Abrir Menu Lateral (RN-01)
     const toggleBtn = screen.getByTestId('toggle-menu-btn');
     fireEvent.click(toggleBtn);
@@ -66,14 +72,13 @@ describe('Página DashboardPage', () => {
     });
   });
 
-  it('Renderiza visão limitada do Colaborador (sem card de equipamentos e sem menu de patrimônio)', async () => {
+  it('Renderiza visão limitada do Colaborador (sem card de equipamentos, sem KPIs e NÃO chama getMetrics)', async () => {
     (authApi.getMe as ReturnType<typeof vi.fn>).mockResolvedValue({
       id: 2,
       email: 'colaborador@empresa.com',
       role: 'colaborador',
       is_active: true,
     });
-    (dashboardApi.getMetrics as ReturnType<typeof vi.fn>).mockResolvedValue({});
 
     render(
       <AuthProvider>
@@ -88,7 +93,11 @@ describe('Página DashboardPage', () => {
     await waitFor(() => {
       expect(screen.getByText('Portal de Ativos Corporativos')).toBeInTheDocument();
       expect(screen.queryByTestId('equipamentos-card')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('dashboard-kpis')).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /atualizar métricas/i })).not.toBeInTheDocument();
     });
+
+    expect(dashboardApi.getMetrics).not.toHaveBeenCalled();
 
     // Abrir Menu Lateral
     const toggleBtn = screen.getByTestId('toggle-menu-btn');

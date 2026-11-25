@@ -30,6 +30,10 @@ export const DashboardPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const fetchMetrics = async () => {
+    if (!isTecnico) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -43,8 +47,12 @@ export const DashboardPage: React.FC = () => {
   };
 
   useEffect(() => {
+    if (!isTecnico) {
+      setLoading(false);
+      return;
+    }
     fetchMetrics();
-  }, []);
+  }, [isTecnico]);
 
   return (
     <div className="min-h-screen bg-[#121212] text-[#E0E0E0] font-sans antialiased flex flex-col selection:bg-zinc-800 selection:text-white">
@@ -64,15 +72,17 @@ export const DashboardPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-3">
-          <button
-            onClick={fetchMetrics}
-            disabled={loading}
-            aria-label="Atualizar métricas"
-            className="p-1.5 rounded-lg bg-[#121212] border border-[#333333] text-[#9E9E9E] hover:text-white hover:bg-[#2A2A2A] transition-colors disabled:opacity-50 cursor-pointer"
-            title="Recarregar indicadores"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
+          {isTecnico && (
+            <button
+              onClick={fetchMetrics}
+              disabled={loading}
+              aria-label="Atualizar métricas"
+              className="p-1.5 rounded-lg bg-[#121212] border border-[#333333] text-[#9E9E9E] hover:text-white hover:bg-[#2A2A2A] transition-colors disabled:opacity-50 cursor-pointer"
+              title="Recarregar indicadores"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          )}
           <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 bg-[#121212] border border-[#333333] rounded-lg text-xs">
             <span className="text-[#E0E0E0] font-medium font-mono">
               {user?.email ? user.email.split('@')[0] : 'Usuário'}
@@ -114,88 +124,90 @@ export const DashboardPage: React.FC = () => {
           </div>
         </div>
 
-        {/* Indicadores / KPIs */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 animate-fade-in" data-testid="dashboard-kpis">
-          {/* Total de Equipamentos */}
-          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
-            <div className="flex items-center justify-between text-[#9E9E9E]">
-              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Total de Ativos</span>
-              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-blue-400">
-                <HardDrive className="w-4 h-4" />
+        {/* Indicadores / KPIs (Apenas para Técnicos) */}
+        {isTecnico && (
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 animate-fade-in" data-testid="dashboard-kpis">
+            {/* Total de Equipamentos */}
+            <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+              <div className="flex items-center justify-between text-[#9E9E9E]">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Total de Ativos</span>
+                <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-blue-400">
+                  <HardDrive className="w-4 h-4" />
+                </div>
+              </div>
+              <div>
+                <div className="text-3xl font-extrabold text-white font-mono" data-testid="kpi-total">
+                  {loading ? (
+                    <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                  ) : (
+                    <AnimatedCounter value={metrics?.equipments_total ?? 0} />
+                  )}
+                </div>
+                <p className="text-[11px] text-[#757575] mt-1">Equipamentos catalogados</p>
               </div>
             </div>
-            <div>
-              <div className="text-3xl font-extrabold text-white font-mono" data-testid="kpi-total">
-                {loading ? (
-                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
-                ) : (
-                  <AnimatedCounter value={metrics?.equipments_total ?? 0} />
-                )}
-              </div>
-              <p className="text-[11px] text-[#757575] mt-1">Equipamentos catalogados</p>
-            </div>
-          </div>
 
-          {/* Em Uso */}
-          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
-            <div className="flex items-center justify-between text-[#9E9E9E]">
-              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Em Operação</span>
-              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-emerald-400">
-                <CheckCircle className="w-4 h-4" />
+            {/* Em Uso */}
+            <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+              <div className="flex items-center justify-between text-[#9E9E9E]">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Em Operação</span>
+                <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-emerald-400">
+                  <CheckCircle className="w-4 h-4" />
+                </div>
+              </div>
+              <div>
+                <div className="text-3xl font-extrabold text-emerald-400 font-mono" data-testid="kpi-in-use">
+                  {loading ? (
+                    <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                  ) : (
+                    <AnimatedCounter value={metrics?.equipments_in_use ?? 0} />
+                  )}
+                </div>
+                <p className="text-[11px] text-[#757575] mt-1">Alocados e em uso</p>
               </div>
             </div>
-            <div>
-              <div className="text-3xl font-extrabold text-emerald-400 font-mono" data-testid="kpi-in-use">
-                {loading ? (
-                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
-                ) : (
-                  <AnimatedCounter value={metrics?.equipments_in_use ?? 0} />
-                )}
-              </div>
-              <p className="text-[11px] text-[#757575] mt-1">Alocados e em uso</p>
-            </div>
-          </div>
 
-          {/* Em Manutenção */}
-          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
-            <div className="flex items-center justify-between text-[#9E9E9E]">
-              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Em Manutenção</span>
-              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-amber-400">
-                <Wrench className="w-4 h-4" />
+            {/* Em Manutenção */}
+            <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+              <div className="flex items-center justify-between text-[#9E9E9E]">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Em Manutenção</span>
+                <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-amber-400">
+                  <Wrench className="w-4 h-4" />
+                </div>
+              </div>
+              <div>
+                <div className="text-3xl font-extrabold text-amber-400 font-mono" data-testid="kpi-in-maintenance">
+                  {loading ? (
+                    <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                  ) : (
+                    <AnimatedCounter value={metrics?.equipments_in_maintenance ?? 0} />
+                  )}
+                </div>
+                <p className="text-[11px] text-[#757575] mt-1">Intervenções abertas</p>
               </div>
             </div>
-            <div>
-              <div className="text-3xl font-extrabold text-amber-400 font-mono" data-testid="kpi-in-maintenance">
-                {loading ? (
-                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
-                ) : (
-                  <AnimatedCounter value={metrics?.equipments_in_maintenance ?? 0} />
-                )}
-              </div>
-              <p className="text-[11px] text-[#757575] mt-1">Intervenções abertas</p>
-            </div>
-          </div>
 
-          {/* Ocioso */}
-          <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
-            <div className="flex items-center justify-between text-[#9E9E9E]">
-              <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Ociosos</span>
-              <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-purple-400">
-                <Clock className="w-4 h-4" />
+            {/* Ocioso */}
+            <div className="bg-[#1E1E1E] border border-[#333333] p-5 rounded-xl shadow-sm flex flex-col justify-between space-y-3">
+              <div className="flex items-center justify-between text-[#9E9E9E]">
+                <span className="text-[11px] font-mono uppercase tracking-wider font-semibold">Ociosos</span>
+                <div className="p-2 rounded-lg bg-[#121212] border border-[#333333] text-purple-400">
+                  <Clock className="w-4 h-4" />
+                </div>
               </div>
-            </div>
-            <div>
-              <div className="text-3xl font-extrabold text-purple-400 font-mono" data-testid="kpi-idle">
-                {loading ? (
-                  <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
-                ) : (
-                  <AnimatedCounter value={metrics?.equipments_idle ?? 0} />
-                )}
+              <div>
+                <div className="text-3xl font-extrabold text-purple-400 font-mono" data-testid="kpi-idle">
+                  {loading ? (
+                    <Loader2 className="w-6 h-6 animate-spin text-zinc-500" />
+                  ) : (
+                    <AnimatedCounter value={metrics?.equipments_idle ?? 0} />
+                  )}
+                </div>
+                <p className="text-[11px] text-[#757575] mt-1">Disponíveis em estoque</p>
               </div>
-              <p className="text-[11px] text-[#757575] mt-1">Disponíveis em estoque</p>
             </div>
           </div>
-        </div>
+        )}
 
         {/* Módulos do Sistema */}
         {isTecnico ? (
