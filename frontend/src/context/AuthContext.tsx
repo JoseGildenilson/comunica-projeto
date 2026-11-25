@@ -1,6 +1,8 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 import { User, LoginRequest } from '../types/auth';
 import { authApi } from '../api/authApi';
+import { setOnLogoutCallback } from '../api/client';
+import { formatApiError } from '../utils/errorUtils';
 import axios from 'axios';
 
 interface AuthContextType {
@@ -39,9 +41,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     }
   };
 
-  useEffect(() => {
-    checkAuth();
+  const handleSessionExpired = useCallback(() => {
+    setUser(null);
   }, []);
+
+  useEffect(() => {
+    setOnLogoutCallback(handleSessionExpired);
+    checkAuth();
+    return () => {
+      setOnLogoutCallback(null);
+    };
+  }, [handleSessionExpired]);
 
   const login = async (credentials: LoginRequest) => {
     try {
@@ -52,8 +62,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     } catch (err: unknown) {
       if (axios.isAxiosError(err)) {
         const status = err.response?.status;
-        const detail = err.response?.data?.detail || 'Erro ao realizar login.';
-
         if (status === 429) {
           setRateLimitBlocked(true);
           setError('Acesso temporariamente bloqueado por motivos de segurança devido ao excesso de tentativas falhas. Tente novamente em 15 minutos.');
@@ -62,7 +70,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           setError('Credenciais inválidas. Verifique seu email e senha.');
         } else {
           setRateLimitBlocked(false);
-          setError(detail);
+          setError(formatApiError(err, 'Erro ao realizar login.'));
         }
       } else {
         setRateLimitBlocked(false);

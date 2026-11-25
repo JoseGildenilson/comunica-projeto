@@ -48,6 +48,10 @@ export const SideMenu: React.FC = () => {
     navigate('/login');
   };
 
+  const handleTagsUpdated = () => {
+    window.dispatchEvent(new CustomEvent('tags-updated'));
+  };
+
   const isTecnico = user?.role === 'tecnico';
   const isDashboardActive = location.pathname === '/dashboard';
   const isEquipamentosActive = location.pathname.startsWith('/equipamentos');
@@ -198,8 +202,8 @@ export const SideMenu: React.FC = () => {
       <ManageTagsModal
         isOpen={isTagsModalOpen}
         onClose={() => setIsTagsModalOpen(false)}
+        onTagsUpdated={handleTagsUpdated}
       />
     </>
   );
 };
-
