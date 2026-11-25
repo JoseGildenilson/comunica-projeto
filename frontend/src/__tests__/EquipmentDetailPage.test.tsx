@@ -322,47 +322,14 @@ describe('EquipmentDetailPage', () => {
     expect(await screen.findByText('Tag já existente')).toBeInTheDocument();
   });
 
-  it('solicita confirmação e exclui registro de manutenção ao clicar na lixeira', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm');
-    confirmSpy.mockReturnValueOnce(true);
-    (equipmentApi.deleteMaintenance as ReturnType<typeof vi.fn>).mockResolvedValueOnce({});
-
+  it('não exibe botão de exclusão de manutenção conforme RN-REF-18', async () => {
     renderPage();
 
     await waitFor(() => {
       expect(screen.getByText('Limpeza e troca de pasta térmica')).toBeInTheDocument();
     });
 
-    const deleteBtn = screen.getByTitle('Excluir manutenção');
-    fireEvent.click(deleteBtn);
-
-    expect(confirmSpy).toHaveBeenCalledWith(
-      'Deseja realmente excluir este registro de manutenção?'
-    );
-
-    await waitFor(() => {
-      expect(equipmentApi.deleteMaintenance).toHaveBeenCalledWith(1, 201);
-      expect(equipmentApi.getEquipmentDetail).toHaveBeenCalledTimes(2);
-    });
-
-    confirmSpy.mockRestore();
-  });
-
-  it('aborta exclusão de manutenção se o usuário cancelar o diálogo de confirmação', async () => {
-    const confirmSpy = vi.spyOn(window, 'confirm');
-    confirmSpy.mockReturnValueOnce(false);
-
-    renderPage();
-
-    await waitFor(() => {
-      expect(screen.getByText('Limpeza e troca de pasta térmica')).toBeInTheDocument();
-    });
-
-    const deleteBtn = screen.getByTitle('Excluir manutenção');
-    fireEvent.click(deleteBtn);
-
-    expect(equipmentApi.deleteMaintenance).not.toHaveBeenCalled();
-    confirmSpy.mockRestore();
+    expect(screen.queryByTitle('Excluir manutenção')).not.toBeInTheDocument();
   });
 
   it('abre os modais de Movimentação, Manutenção e Edição de Manutenção', async () => {

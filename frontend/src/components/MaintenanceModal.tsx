@@ -17,27 +17,47 @@ export const MaintenanceModal: React.FC<MaintenanceModalProps> = ({
   onClose,
   onSuccess,
 }) => {
-  const [maintenanceDate, setMaintenanceDate] = useState(new Date().toISOString().substring(0, 10));
+  const getTodayLocal = () => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const [maintenanceDate, setMaintenanceDate] = useState(getTodayLocal());
   const [description, setDescription] = useState('');
   const [notes, setNotes] = useState('');
   const [maintenanceTypes, setMaintenanceTypes] = useState<EquipmentTag[]>([]);
-  const [selectedTypeId, setSelectedTypeId] = useState<number>(1);
+  const [selectedTypeId, setSelectedTypeId] = useState<number | ''>('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      equipmentApi
-        .getTags('tipo_manutencao')
-        .then((tags) => {
-          setMaintenanceTypes(tags);
-          if (tags.length > 0) {
-            setSelectedTypeId(tags[0].id);
-          }
-        })
-        .catch(() => {
-          // Fallback if tag loading fails
-        });
+      setMaintenanceDate(getTodayLocal());
+      setDescription('');
+      setNotes('');
+      setError(null);
+      if (typeof equipmentApi.getTags === 'function') {
+        const promise = equipmentApi.getTags('tipo_manutencao');
+        if (promise && typeof promise.then === 'function') {
+          promise
+            .then((tags) => {
+              if (Array.isArray(tags)) {
+                setMaintenanceTypes(tags);
+                if (tags.length > 0) {
+                  setSelectedTypeId(tags[0].id);
+                } else {
+                  setSelectedTypeId('');
+                }
+              }
+            })
+            .catch(() => {
+              // Fallback if tag loading fails
+            });
+        }
+      }
     }
   }, [isOpen]);
 
@@ -55,16 +75,29 @@ export const MaintenanceModal: React.FC<MaintenanceModalProps> = ({
     setLoading(true);
 
     try {
+      let isoDate: string;
+      const todayStr = getTodayLocal();
+      if (maintenanceDate === todayStr) {
+        isoDate = new Date().toISOString();
+      } else {
+        const [y, m, d] = maintenanceDate.split('-').map(Number);
+        const localD = new Date(y, m - 1, d, 12, 0, 0);
+        isoDate = localD.toISOString();
+      }
+
       await equipmentApi.recordMaintenance(equipmentId, {
-        maintenance_type_id: selectedTypeId || 1,
-        started_at: new Date(maintenanceDate).toISOString(),
+        maintenance_type_id: selectedTypeId ? Number(selectedTypeId) : undefined,
+        maintenance_type: 'Manutenção',
+        maintenance_date: isoDate,
+        started_at: isoDate,
         description: description.trim(),
         notes: notes.trim() || undefined,
       });
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao registrar manutenção'));
+      const fallback = 'Erro ao registrar manutenção.';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setLoading(false);
     }
@@ -111,18 +144,21 @@ export const MaintenanceModal: React.FC<MaintenanceModalProps> = ({
               onChange={(e) => setSelectedTypeId(Number(e.target.value))}
               className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none"
             >
-              {maintenanceTypes.map((mt) => (
-                <option key={mt.id} value={mt.id}>
-                  {mt.name}
-                </option>
-              ))}
+              {maintenanceTypes.length > 0 ? (
+                maintenanceTypes.map((mt) => (
+                  <option key={mt.id} value={mt.id}>
+                    {mt.name}
+                  </option>
+                ))
+              ) : (
+                <option value="1">Manutenção</option>
+              )}
             </select>
           </div>
 
           <div>
             <label className="block text-[11px] font-medium text-zinc-300 mb-1">Descrição / Itens Realizados *</label>
             <textarea
-              required
               value={description}
               onChange={(e) => setDescription(e.target.value)}
               placeholder="Ex: Troca de SSD, Limpeza interna, Troca de pasta térmica..."

@@ -29,8 +29,7 @@ export const EditMaintenanceModal: React.FC<EditMaintenanceModalProps> = ({
     if (maintenance) {
       const rawDate =
         (maintenance as any).started_at ||
-        maintenance.maintenance_date ||
-        maintenance.created_at;
+        maintenance.maintenance_date;
       setMaintenanceDate(
         rawDate ? new Date(rawDate).toISOString().substring(0, 10) : ''
       );
@@ -54,15 +53,25 @@ export const EditMaintenanceModal: React.FC<EditMaintenanceModalProps> = ({
     setLoading(true);
 
     try {
+      let isoDate: string;
+      if (maintenanceDate) {
+        const [y, m, d] = maintenanceDate.split('-').map(Number);
+        const localD = new Date(y, m - 1, d, 12, 0, 0);
+        isoDate = localD.toISOString();
+      } else {
+        isoDate = new Date().toISOString();
+      }
+
       await equipmentApi.updateMaintenance(equipmentId, maintenance.id, {
-        started_at: new Date(maintenanceDate).toISOString(),
+        started_at: isoDate,
         description: description.trim(),
-        notes: notes.trim() || undefined,
+        notes: notes.trim() || null,
       });
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao atualizar manutenção'));
+      const fallback = 'Erro ao atualizar manutenção';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setLoading(false);
     }
@@ -108,7 +117,7 @@ export const EditMaintenanceModal: React.FC<EditMaintenanceModalProps> = ({
               required
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="Ex: Troca de SSD de 256 GB, limpeza interna..."
+              placeholder="Ex: Troca de SSD de 256 GB"
               rows={3}
               className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none resize-none placeholder:text-zinc-500"
             />
@@ -120,7 +129,7 @@ export const EditMaintenanceModal: React.FC<EditMaintenanceModalProps> = ({
               type="text"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              placeholder="Ex: Peça substituída enviada para garantia."
+              placeholder="Ex: Peça substituída"
               className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none placeholder:text-zinc-500"
             />
           </div>

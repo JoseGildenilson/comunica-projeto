@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   HardDrive,
@@ -18,6 +18,7 @@ import {
   Tag,
   FileSpreadsheet,
   Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import { equipmentApi } from '../api/equipmentApi';
 import { Equipment, EquipmentFilterParams, EquipmentTag } from '../types/equipment';
@@ -26,6 +27,7 @@ import { NewEquipmentModal } from '../components/NewEquipmentModal';
 import { ManageTagsModal } from '../components/ManageTagsModal';
 import { MultiSelectFilterDropdown } from '../components/MultiSelectFilterDropdown';
 import { AutocompleteFilterInput } from '../components/AutocompleteFilterInput';
+import { formatApiError } from '../utils/errorUtils';
 
 export const EquipmentListPage: React.FC = () => {
   const navigate = useNavigate();
@@ -36,13 +38,14 @@ export const EquipmentListPage: React.FC = () => {
   const [page, setPage] = useState(1);
   const [pages, setPages] = useState(1);
   const [loading, setLoading] = useState(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Tag filter options
   const [types, setTypes] = useState<EquipmentTag[]>([]);
   const [locations, setLocations] = useState<EquipmentTag[]>([]);
   const [statuses, setStatuses] = useState<EquipmentTag[]>([]);
 
-  // Multi-select filter states (RN-09 / RN-12)
+  // Multi-select filter states (by name in state, mapped to ID on request)
   const [filterTypes, setFilterTypes] = useState<string[]>([]);
   const [filterLocations, setFilterLocations] = useState<string[]>([]);
   const [filterStatuses, setFilterStatuses] = useState<string[]>([]);
@@ -50,6 +53,7 @@ export const EquipmentListPage: React.FC = () => {
   const [filterSerials, setFilterSerials] = useState<string[]>([]);
   const [filterProducts, setFilterProducts] = useState<string[]>([]);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [sortBy, setSortBy] = useState('created_at');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
 
@@ -58,25 +62,27 @@ export const EquipmentListPage: React.FC = () => {
   const [isTagsModalOpen, setIsTagsModalOpen] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
+  // Debounce para busca global (~300ms) - Bug #24
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(search);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search]);
 
+  // Carrega catálogos e escuta evento 'tags-updated' (Bug #24)
   useEffect(() => {
     fetchTags();
-  }, []);
 
-  useEffect(() => {
-    fetchEquipments();
-  }, [
-    page,
-    filterTypes,
-    filterLocations,
-    filterStatuses,
-    filterPatrimonies,
-    filterSerials,
-    filterProducts,
-    search,
-    sortBy,
-    sortDir,
-  ]);
+    const handleTagsUpdated = () => {
+      fetchTags();
+    };
+    window.addEventListener('tags-updated', handleTagsUpdated);
+    return () => {
+      window.removeEventListener('tags-updated', handleTagsUpdated);
+    };
+  }, []);
 
   const fetchTags = async () => {
     try {
@@ -89,31 +95,71 @@ export const EquipmentListPage: React.FC = () => {
     }
   };
 
-  const fetchEquipments = async () => {
+  // Flag de cancelamento / sequence counter para evitar race conditions (Bug #24)
+  const requestIdRef = useRef(0);
+
+  useEffect(() => {
+    const currentReqId = ++requestIdRef.current;
+    fetchEquipments(currentReqId);
+  }, [
+    page,
+    filterTypes,
+    filterLocations,
+    filterStatuses,
+    filterPatrimonies,
+    filterSerials,
+    filterProducts,
+    debouncedSearch,
+    sortBy,
+    sortDir,
+    types,
+    locations,
+    statuses,
+  ]);
+
+  const mapNamesToIds = (names: string[], catalog: EquipmentTag[]): number[] => {
+    return names
+      .map((name) => catalog.find((c) => c.name.trim().toLowerCase() === name.trim().toLowerCase())?.id)
+      .filter((id): id is number => id !== undefined);
+  };
+
+  const fetchEquipments = async (reqId: number) => {
     setLoading(true);
+    setErrorMessage(null);
     try {
+      const typeIds = mapNamesToIds(filterTypes, types);
+      const sectorIds = mapNamesToIds(filterLocations, locations);
+      const statusIds = mapNamesToIds(filterStatuses, statuses);
+
       const params: EquipmentFilterParams = {
         page,
         limit: 25,
-        type: filterTypes.length > 0 ? filterTypes : undefined,
-        location: filterLocations.length > 0 ? filterLocations : undefined,
-        status: filterStatuses.length > 0 ? filterStatuses : undefined,
+        type: typeIds.length > 0 ? typeIds : undefined,
+        sector: sectorIds.length > 0 ? sectorIds : undefined,
+        status: statusIds.length > 0 ? statusIds : undefined,
         patrimony_number: filterPatrimonies.length > 0 ? filterPatrimonies : undefined,
         serial_number: filterSerials.length > 0 ? filterSerials : undefined,
-        product_number: filterProducts.length > 0 ? filterProducts : undefined,
-        search: search || undefined,
+        model: filterProducts.length > 0 ? filterProducts : undefined,
+        search: debouncedSearch.trim() || undefined,
         sort_by: sortBy,
         sort_dir: sortDir,
       };
 
       const res = await equipmentApi.getEquipments(params);
-      setEquipments(res.items);
-      setTotal(res.total);
-      setPages(res.pages);
-    } catch (err) {
-      console.error('Erro ao buscar equipamentos:', err);
+      if (reqId === requestIdRef.current) {
+        setEquipments(res.items);
+        setTotal(res.total);
+        setPages(res.pages);
+      }
+    } catch (err: any) {
+      if (reqId === requestIdRef.current) {
+        console.error('Erro ao buscar equipamentos:', err);
+        setErrorMessage(formatApiError(err, 'Erro ao carregar lista de equipamentos.'));
+      }
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -125,11 +171,11 @@ export const EquipmentListPage: React.FC = () => {
     setFilterSerials([]);
     setFilterProducts([]);
     setSearch('');
+    setDebouncedSearch('');
     setSortBy('created_at');
     setSortDir('desc');
     setPage(1);
   };
-
 
   const hasActiveFilters =
     filterTypes.length > 0 ||
@@ -216,14 +262,20 @@ export const EquipmentListPage: React.FC = () => {
   const handleExport = async () => {
     try {
       setIsExporting(true);
+      setErrorMessage(null);
+
+      const typeIds = mapNamesToIds(filterTypes, types);
+      const sectorIds = mapNamesToIds(filterLocations, locations);
+      const statusIds = mapNamesToIds(filterStatuses, statuses);
+
       const params: Omit<EquipmentFilterParams, 'page' | 'limit'> = {
-        type: filterTypes.length > 0 ? filterTypes : undefined,
-        location: filterLocations.length > 0 ? filterLocations : undefined,
-        status: filterStatuses.length > 0 ? filterStatuses : undefined,
+        type: typeIds.length > 0 ? typeIds : undefined,
+        sector: sectorIds.length > 0 ? sectorIds : undefined,
+        status: statusIds.length > 0 ? statusIds : undefined,
         patrimony_number: filterPatrimonies.length > 0 ? filterPatrimonies : undefined,
         serial_number: filterSerials.length > 0 ? filterSerials : undefined,
-        product_number: filterProducts.length > 0 ? filterProducts : undefined,
-        search: search.trim() || undefined,
+        model: filterProducts.length > 0 ? filterProducts : undefined,
+        search: debouncedSearch.trim() || undefined,
         sort_by: sortBy,
         sort_dir: sortDir,
       };
@@ -237,95 +289,97 @@ export const EquipmentListPage: React.FC = () => {
       link.click();
       link.parentNode?.removeChild(link);
       window.URL.revokeObjectURL(blobUrl);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Erro ao exportar planilha:', err);
+      setErrorMessage(formatApiError(err, 'Erro ao exportar planilha.'));
     } finally {
       setIsExporting(false);
     }
   };
 
-
   return (
     <div className="min-h-screen bg-[#121212] text-[#E0E0E0] font-sans antialiased flex flex-col selection:bg-zinc-800 selection:text-white">
       {/* Top Navigation Bar */}
-      <header className="border-b border-[#333333] bg-[#1E1E1E] px-6 py-4 flex items-center justify-between sticky top-0 z-30">
-        <div className="flex items-center gap-4">
-          <SideMenu />
-
-          {/* Back to Dashboard */}
-          <button
-            onClick={() => navigate('/dashboard')}
-            data-testid="back-to-dashboard-btn"
-            className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] transition-colors text-sm font-medium text-[#E0E0E0] cursor-pointer"
-            title="Voltar ao Dashboard"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">Voltar ao Dashboard</span>
-          </button>
-
-          {/* Page Title & Count */}
-          <div className="flex items-center gap-3 ml-2">
-            <h1 className="text-xl font-semibold text-white">Equipamentos</h1>
-            <span className="px-2 py-0.5 rounded bg-[#333333] text-xs text-[#9E9E9E] font-medium font-mono">
-              {total} {total === 1 ? 'item' : 'itens'}
-            </span>
+      <header className="border-b border-[#333333] bg-[#1E1E1E]/80 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <SideMenu />
+            <button
+              onClick={() => navigate('/dashboard')}
+              data-testid="back-to-dashboard-btn"
+              className="p-1 rounded-md text-[#9E9E9E] hover:text-white hover:bg-[#333333] transition-colors cursor-pointer"
+              title="Voltar ao Painel"
+            >
+              <ArrowLeft className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-[#121212] border border-[#333333] flex items-center justify-center text-white">
+                <HardDrive className="w-4 h-4" />
+              </div>
+              <div>
+                <h1 className="text-base font-semibold text-white tracking-tight">Equipamentos</h1>
+                <p className="text-[10px] font-semibold tracking-wider text-[#9E9E9E] uppercase font-mono">
+                  GESTÃO PATRIMONIAL
+                </p>
+              </div>
+            </div>
           </div>
-        </div>
 
-        {/* Action Buttons */}
-        <div className="flex items-center gap-2.5">
-          <button
-            onClick={handleExport}
-            disabled={isExporting}
-            data-testid="export-spreadsheet-btn"
-            className="flex items-center gap-2 px-3 py-2 bg-[#1E1E1E] border border-[#333333] hover:bg-[#333333] text-[#E0E0E0] hover:text-white rounded-md transition-colors text-sm font-medium cursor-pointer shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
-            title="Exportar Planilha"
-          >
-            {isExporting ? (
-              <Loader2 className="w-4 h-4 animate-spin text-[#9E9E9E]" />
-            ) : (
-              <FileSpreadsheet className="w-4 h-4" />
-            )}
-            <span className="hidden sm:inline">Exportar Planilha</span>
-          </button>
+          <div className="flex items-center gap-3">
+            <button
+              onClick={handleExport}
+              disabled={isExporting}
+              data-testid="export-spreadsheet-btn"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-[#9E9E9E]" />
+              <span>{isExporting ? 'Exportando...' : 'Exportar Planilha'}</span>
+            </button>
 
-          <button
-            onClick={() => setIsTagsModalOpen(true)}
-            data-testid="manage-tags-btn"
-            className="flex items-center gap-2 px-3 py-2 bg-[#1E1E1E] border border-[#333333] hover:bg-[#333333] text-[#E0E0E0] hover:text-white rounded-md transition-colors text-sm font-medium cursor-pointer shadow-sm"
-            title="Gerenciar Tags"
-          >
-            <Tag className="w-4 h-4" />
-            <span className="hidden sm:inline">Gerenciar Tags</span>
-          </button>
+            <button
+              onClick={() => setIsTagsModalOpen(true)}
+              data-testid="manage-tags-btn"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
+              title="Gerenciar Categorias e Tags"
+            >
+              <Tag className="w-4 h-4 text-[#9E9E9E]" />
+              <span className="hidden sm:inline">Gerenciar Tags</span>
+            </button>
 
-          <button
-            onClick={() => setIsNewModalOpen(true)}
-            data-testid="new-equipment-btn"
-            className="flex items-center gap-2 px-4 py-2 bg-white text-[#121212] font-semibold rounded-md hover:bg-gray-200 transition-colors text-sm cursor-pointer shadow-sm active:scale-[0.99]"
-          >
-            <Plus className="w-4 h-4" />
-            <span>Novo Equipamento</span>
-          </button>
+            <button
+              onClick={() => setIsNewModalOpen(true)}
+              data-testid="new-equipment-btn"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-md bg-white hover:bg-gray-200 text-sm font-semibold text-[#121212] transition-colors shadow-sm cursor-pointer active:scale-[0.99]"
+            >
+              <Plus className="w-4 h-4 text-[#121212]" />
+              <span>Novo Equipamento</span>
+            </button>
+          </div>
         </div>
       </header>
 
       {/* Main Content Area */}
-      <main className="flex-1 overflow-auto p-6 max-w-7xl mx-auto w-full space-y-5">
-        {/* Filters & Search Section */}
-        <section className="bg-[#1E1E1E] border border-[#333333] rounded-lg p-4 mb-6 shadow-sm">
-          <div className="flex items-center justify-between mb-4">
-            <div className="flex items-center gap-2 text-[#9E9E9E] font-medium text-sm">
-              <SlidersHorizontal className="w-4 h-4 text-[#9E9E9E]" />
-              <span>Filtros &amp; Busca</span>
-            </div>
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        {errorMessage && (
+          <div className="p-3.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
 
+        {/* Filter Section */}
+        <section className="bg-[#1E1E1E] border border-[#333333] rounded-lg p-4 space-y-4">
+          <div className="flex items-center justify-between pb-2 border-b border-[#333333]/60">
+            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#9E9E9E]">
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>Filtros Avançados</span>
+            </div>
             {hasActiveFilters && (
               <button
                 onClick={handleClearFilters}
-                className="text-xs text-[#9E9E9E] hover:text-white flex items-center gap-1 transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 text-xs text-[#9E9E9E] hover:text-white transition-colors cursor-pointer"
               >
-                <RotateCcw className="w-3 h-3" />
+                <RotateCcw className="w-3.5 h-3.5" />
                 <span>Limpar filtros</span>
               </button>
             )}
@@ -360,7 +414,7 @@ export const EquipmentListPage: React.FC = () => {
               testId="filter-status-dropdown"
             />
 
-            {/* Autocomplete Input Filters (RN-AC-01 a RN-AC-07) */}
+            {/* Autocomplete Input Filters */}
             <AutocompleteFilterInput
               field="patrimony_number"
               placeholder="Patrimônio..."
@@ -378,13 +432,12 @@ export const EquipmentListPage: React.FC = () => {
             />
 
             <AutocompleteFilterInput
-              field="product_number"
-              placeholder="Produto..."
+              field="model"
+              placeholder="Modelo..."
               selectedValues={filterProducts}
               onAddValue={(val) => handleAddTextFilter(val, filterProducts, setFilterProducts)}
               testId="filter-product-input"
             />
-
 
             {/* Global Search */}
             <div className="relative flex-1 min-w-[200px]">
@@ -395,7 +448,7 @@ export const EquipmentListPage: React.FC = () => {
                 type="text"
                 placeholder="Pesquisar..."
                 value={search}
-                onChange={(e) => { setSearch(e.target.value); setPage(1); }}
+                onChange={(e) => setSearch(e.target.value)}
                 className="bg-[#121212] border border-[#333333] text-[#E0E0E0] text-sm rounded-md pl-9 pr-3 py-2 w-full focus:ring-1 focus:ring-[#9E9E9E] focus:border-[#9E9E9E] focus:outline-none placeholder-[#9E9E9E]/50"
               />
             </div>
@@ -407,19 +460,43 @@ export const EquipmentListPage: React.FC = () => {
               {filterPatrimonies.map((pat) => (
                 <span key={pat} className="px-2 py-0.5 rounded bg-[#121212] border border-[#333333] text-white font-mono flex items-center gap-1">
                   Patrimônio: {pat}
-                  <button onClick={() => setFilterPatrimonies(filterPatrimonies.filter((p) => p !== pat))} className="hover:text-red-400">×</button>
+                  <button
+                    onClick={() => {
+                      setFilterPatrimonies(filterPatrimonies.filter((p) => p !== pat));
+                      setPage(1);
+                    }}
+                    className="hover:text-red-400 cursor-pointer"
+                  >
+                    ×
+                  </button>
                 </span>
               ))}
               {filterSerials.map((ser) => (
                 <span key={ser} className="px-2 py-0.5 rounded bg-[#121212] border border-[#333333] text-white font-mono flex items-center gap-1">
                   Série: {ser}
-                  <button onClick={() => setFilterSerials(filterSerials.filter((s) => s !== ser))} className="hover:text-red-400">×</button>
+                  <button
+                    onClick={() => {
+                      setFilterSerials(filterSerials.filter((s) => s !== ser));
+                      setPage(1);
+                    }}
+                    className="hover:text-red-400 cursor-pointer"
+                  >
+                    ×
+                  </button>
                 </span>
               ))}
               {filterProducts.map((prod) => (
                 <span key={prod} className="px-2 py-0.5 rounded bg-[#121212] border border-[#333333] text-white font-mono flex items-center gap-1">
-                  Produto: {prod}
-                  <button onClick={() => setFilterProducts(filterProducts.filter((pr) => pr !== prod))} className="hover:text-red-400">×</button>
+                  Modelo: {prod}
+                  <button
+                    onClick={() => {
+                      setFilterProducts(filterProducts.filter((pr) => pr !== prod));
+                      setPage(1);
+                    }}
+                    className="hover:text-red-400 cursor-pointer"
+                  >
+                    ×
+                  </button>
                 </span>
               ))}
             </div>
@@ -441,7 +518,7 @@ export const EquipmentListPage: React.FC = () => {
                 <option value="serial_number">Nº Série</option>
                 <option value="patrimony_number">Nº Patrimônio</option>
                 <option value="equipment_type">Tipo</option>
-                <option value="location">Localização</option>
+                <option value="sector">Localização</option>
               </select>
             </div>
 
@@ -497,6 +574,11 @@ export const EquipmentListPage: React.FC = () => {
                           {item.brand}
                         </span>
                       )}
+                      {(item.model || item.product_number) && (
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium bg-white/10 text-gray-300 font-mono">
+                          {item.model || item.product_number}
+                        </span>
+                      )}
                       <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium bg-white/10 text-gray-300 font-mono">
                         {typeof item.equipment_type === 'object' && item.equipment_type !== null
                           ? (item.equipment_type as any).name
@@ -529,8 +611,12 @@ export const EquipmentListPage: React.FC = () => {
                         </>
                       )}
 
-                      <span className="text-[#333333]">•</span>
-                      <span>SN: <span className="text-white font-mono font-medium">{item.serial_number}</span></span>
+                      {item.serial_number && (
+                        <>
+                          <span className="text-[#333333]">•</span>
+                          <span>SN: <span className="text-white font-mono font-medium">{item.serial_number}</span></span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -581,7 +667,7 @@ export const EquipmentListPage: React.FC = () => {
         isOpen={isNewModalOpen}
         onClose={() => setIsNewModalOpen(false)}
         onSuccess={() => {
-          fetchEquipments();
+          fetchEquipments(requestIdRef.current);
           fetchTags();
         }}
       />
@@ -592,7 +678,7 @@ export const EquipmentListPage: React.FC = () => {
         onClose={() => setIsTagsModalOpen(false)}
         onTagsUpdated={() => {
           fetchTags();
-          fetchEquipments();
+          fetchEquipments(requestIdRef.current);
         }}
       />
     </div>

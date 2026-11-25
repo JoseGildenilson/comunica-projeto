@@ -270,7 +270,7 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
   });
 
   describe('6. NewEquipmentModal validation and submission error (lines 90-91, 113, 142-145)', () => {
-    it('validates empty serial number and description and displays error alert', async () => {
+    it('validates empty patrimony number and displays error alert', async () => {
       render(
         <NewEquipmentModal
           isOpen={true}
@@ -288,13 +288,18 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
       fireEvent.submit(form);
 
       await waitFor(() => {
-        expect(screen.getByText('Número de série e descrição são obrigatórios.')).toBeInTheDocument();
+        expect(screen.getByText('Número de patrimônio é obrigatório.')).toBeInTheDocument();
       });
     });
 
     it('displays error from API rejection when createEquipment fails', async () => {
+      vi.mocked(equipmentApi.getTags).mockResolvedValue([
+        { id: 1, category: 'tipo', name: 'Desktop', created_at: '2026-01-01' },
+        { id: 2, category: 'localizacao', name: 'TI', created_at: '2026-01-01' },
+        { id: 3, category: 'situacao', name: 'Em uso', created_at: '2026-01-01' },
+      ]);
       vi.mocked(equipmentApi.createEquipment).mockRejectedValueOnce({
-        response: { data: { detail: 'Número de série duplicado no sistema.' } },
+        response: { data: { detail: 'Número de patrimônio duplicado no sistema.' } },
       });
 
       render(
@@ -309,9 +314,11 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
         expect(screen.getByText('Novo Equipamento')).toBeInTheDocument();
       });
 
+      const patInput = screen.getByPlaceholderText('ex: PAT-10342');
       const serialInput = screen.getByPlaceholderText('ex: SN12345678');
       const descInput = screen.getByPlaceholderText('ex: Dell OptiPlex 7090 Core i7 16GB SSD 512GB');
 
+      fireEvent.change(patInput, { target: { value: 'PAT-DUPLICATE' } });
       fireEvent.change(serialInput, { target: { value: 'SN-DUPLICATE' } });
       fireEvent.change(descInput, { target: { value: 'Laptop de Teste' } });
 
@@ -320,11 +327,16 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
       fireEvent.submit(form);
 
       await waitFor(() => {
-        expect(screen.getByText('Número de série duplicado no sistema.')).toBeInTheDocument();
+        expect(screen.getByText('Número de patrimônio duplicado no sistema.')).toBeInTheDocument();
       });
     });
 
     it('falls back to default error message when API rejection has no response detail', async () => {
+      vi.mocked(equipmentApi.getTags).mockResolvedValue([
+        { id: 1, category: 'tipo', name: 'Desktop', created_at: '2026-01-01' },
+        { id: 2, category: 'localizacao', name: 'TI', created_at: '2026-01-01' },
+        { id: 3, category: 'situacao', name: 'Em uso', created_at: '2026-01-01' },
+      ]);
       vi.mocked(equipmentApi.createEquipment).mockRejectedValueOnce(new Error('Network failure'));
 
       render(
@@ -339,9 +351,11 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
         expect(screen.getByText('Novo Equipamento')).toBeInTheDocument();
       });
 
+      const patInput = screen.getByPlaceholderText('ex: PAT-10342');
       const serialInput = screen.getByPlaceholderText('ex: SN12345678');
       const descInput = screen.getByPlaceholderText('ex: Dell OptiPlex 7090 Core i7 16GB SSD 512GB');
 
+      fireEvent.change(patInput, { target: { value: 'PAT-NETWORK' } });
       fireEvent.change(serialInput, { target: { value: 'SN-NETWORK' } });
       fireEvent.change(descInput, { target: { value: 'Laptop de Teste' } });
 
@@ -866,11 +880,6 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
         ],
       });
 
-      vi.spyOn(window, 'confirm').mockReturnValue(true);
-      vi.mocked(equipmentApi.deleteMaintenance).mockRejectedValueOnce({
-        response: { data: { detail: 'Não é permitido excluir esta manutenção.' } },
-      });
-
       render(
         <AuthProvider>
           <MemoryRouter initialEntries={['/equipamentos/50']}>
@@ -885,12 +894,8 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
         expect(screen.getAllByText('Notebook Corporativo')[0]).toBeInTheDocument();
       });
 
-      const deleteBtn = screen.getByTitle('Excluir manutenção');
-      fireEvent.click(deleteBtn);
-
-      await waitFor(() => {
-        expect(screen.getByText('Não é permitido excluir esta manutenção.')).toBeInTheDocument();
-      });
+      // RN-REF-18: Botão de excluir manutenção foi removido
+      expect(screen.queryByTitle('Excluir manutenção')).not.toBeInTheDocument();
     });
 
     it('saves equipment edit with empty last_maintenance_at (line 200)', async () => {
@@ -1023,8 +1028,8 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
       fireEvent.keyDown(prodInput, { key: 'Enter' });
 
       await waitFor(() => {
-        expect(screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Série: SN-TEST-FILTER') && !el.textContent?.includes('Produto') ? true : false)).toBeInTheDocument();
-        expect(screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Produto: PROD-TEST-FILTER') && !el.textContent?.includes('Série') ? true : false)).toBeInTheDocument();
+        expect(screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Série: SN-TEST-FILTER') && !el.textContent?.includes('Modelo') ? true : false)).toBeInTheDocument();
+        expect(screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Modelo: PROD-TEST-FILTER') && !el.textContent?.includes('Série') ? true : false)).toBeInTheDocument();
       });
 
       // Remover chips
@@ -1032,8 +1037,8 @@ describe('Coverage Completion Suite: 100% Statement and Branch Coverage', () => 
       removeButtons.forEach((btn) => fireEvent.click(btn));
 
       await waitFor(() => {
-        expect(screen.queryByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Série: SN-TEST-FILTER') && !el.textContent?.includes('Produto') ? true : false)).not.toBeInTheDocument();
-        expect(screen.queryByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Produto: PROD-TEST-FILTER') && !el.textContent?.includes('Série') ? true : false)).not.toBeInTheDocument();
+        expect(screen.queryByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Série: SN-TEST-FILTER') && !el.textContent?.includes('Modelo') ? true : false)).not.toBeInTheDocument();
+        expect(screen.queryByText((_, el) => el?.tagName === 'SPAN' && el.textContent?.includes('Modelo: PROD-TEST-FILTER') && !el.textContent?.includes('Série') ? true : false)).not.toBeInTheDocument();
       });
 
       // Disparar exportação
