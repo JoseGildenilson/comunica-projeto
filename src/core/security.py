@@ -57,12 +57,12 @@ def clean_expired_revoked_tokens(db: Session | None = None) -> int:
 
 
 def revoke_token(token: str, db: Session | None = None) -> None:
-    """Adiciona um token à lista de revogação em banco e em memória."""
+    """Adiciona um token à lista de revogação em banco (ou memória se sem DB ativo)."""
     if not token or not isinstance(token, str) or not token.strip():
         return
 
     clean_tok = token.strip()
-    _revoked_tokens.add(clean_tok)
+    session, close_needed = _get_db_session(db)
 
     jti = clean_tok
     expires_at = datetime.now(timezone.utc) + timedelta(
@@ -74,13 +74,11 @@ def revoke_token(token: str, db: Session | None = None) -> None:
         )
         if "jti" in unverified:
             jti = str(unverified["jti"])
-            _revoked_tokens.add(jti)
         if "exp" in unverified and isinstance(unverified["exp"], (int, float)):
             expires_at = datetime.fromtimestamp(unverified["exp"], tz=timezone.utc)
     except Exception:
         pass
 
-    session, close_needed = _get_db_session(db)
     if session is not None:
         try:
             from sqlalchemy import delete, select
@@ -101,16 +99,51 @@ def revoke_token(token: str, db: Session | None = None) -> None:
         finally:
             if close_needed:
                 session.close()
+    else:
+        # Quando session is None (fallback para testes sem DB)
+        _revoked_tokens.add(clean_tok)
+        _revoked_tokens.add(jti)
 
 
 def is_token_revoked(token: str, db: Session | None = None) -> bool:
-    """Verifica se um token consta na lista de revogação em memória ou banco."""
+    """Verifica se um token consta na lista de revogação em banco ou em memória."""
     if not token or not isinstance(token, str):
         return True
     clean_tok = token.strip()
     if not clean_tok:
         return True
 
+    session, close_needed = _get_db_session(db)
+    if session is not None:
+        jti = clean_tok
+        try:
+            unverified = jwt.decode(
+                clean_tok, options={"verify_signature": False, "verify_exp": False}
+            )
+            if "jti" in unverified:
+                jti = str(unverified["jti"])
+        except Exception:
+            pass
+
+        try:
+            from sqlalchemy import or_, select
+            from src.domain.models import RevokedToken
+
+            now = datetime.now(timezone.utc)
+            stmt = select(RevokedToken).where(
+                or_(RevokedToken.jti == jti, RevokedToken.jti == clean_tok),
+                RevokedToken.expires_at >= now,
+            )
+            row = session.execute(stmt).scalar_one_or_none()
+            if row is not None:
+                return True
+        except Exception:
+            pass
+        finally:
+            if close_needed:
+                session.close()
+
+    # Fallback em memória (quando sem persistência DB ou tokens revogados em memória)
     if clean_tok in _revoked_tokens:
         return True
 
@@ -126,27 +159,7 @@ def is_token_revoked(token: str, db: Session | None = None) -> bool:
     except Exception:
         pass
 
-    session, close_needed = _get_db_session(db)
-    if session is not None:
-        try:
-            from sqlalchemy import or_, select
-            from src.domain.models import RevokedToken
-
-            now = datetime.now(timezone.utc)
-            stmt = select(RevokedToken).where(
-                or_(RevokedToken.jti == jti, RevokedToken.jti == clean_tok),
-                RevokedToken.expires_at >= now,
-            )
-            row = session.execute(stmt).scalar_one_or_none()
-            if row is not None:
-                _revoked_tokens.add(jti)
-                _revoked_tokens.add(clean_tok)
-                return True
-        except Exception:
-            pass
-        finally:
-            if close_needed:
-                session.close()
+    return False
 
     return False
 

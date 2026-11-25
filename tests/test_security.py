@@ -142,76 +142,88 @@ def test_jwt_invalid_payload_json():
 def test_extract_client_ip_trusted_and_untrusted():
     """Testa a extração de IP garantindo que apenas proxies confiáveis tenham cabeçalhos aceitos (TASK-QA-03)."""
     from starlette.requests import Request
-    from src.api.routes import _extract_client_ip
+    from src.api.routes import _extract_client_ip, _is_trusted_proxy
+    from src.core.config import settings
 
-    def build_req(client_host, headers=None):
-        raw_headers = []
-        for k, v in (headers or {}).items():
-            raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
-        scope = {
-            "type": "http",
-            "client": (client_host, 12345) if client_host is not None else None,
-            "headers": raw_headers,
-        }
-        return Request(scope)
+    # Configura rede Docker bridge e proxy interno via CIDR em TRUSTED_PROXIES
+    settings.TRUSTED_PROXIES.add("172.20.0.0/16")
+    settings.TRUSTED_PROXIES.add("10.0.0.1")
+    try:
+        def build_req(client_host, headers=None):
+            raw_headers = []
+            for k, v in (headers or {}).items():
+                raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+            scope = {
+                "type": "http",
+                "client": (client_host, 12345) if client_host is not None else None,
+                "headers": raw_headers,
+            }
+            return Request(scope)
 
-    # 1. Host não confiável tenta forjar X-Forwarded-For e X-Real-IP -> cabeçalhos devem ser ignorados
-    untrusted_req = build_req("198.51.100.2", {"X-Forwarded-For": "203.0.113.1", "X-Real-IP": "203.0.113.2"})
-    assert _extract_client_ip(untrusted_req) == "198.51.100.2"
+        # 1. Host não confiável tenta forjar X-Forwarded-For e X-Real-IP -> cabeçalhos devem ser ignorados
+        untrusted_req = build_req("198.51.100.2", {"X-Forwarded-For": "203.0.113.1", "X-Real-IP": "203.0.113.2"})
+        assert _extract_client_ip(untrusted_req) == "198.51.100.2"
 
-    # 2. Proxy confiável (127.0.0.1) com X-Forwarded-For contendo múltiplos IPs -> extrai o primeiro
-    trusted_req_xff = build_req("127.0.0.1", {"X-Forwarded-For": "203.0.113.195, 10.0.0.1"})
-    assert _extract_client_ip(trusted_req_xff) == "203.0.113.195"
+        # 2. Proxy confiável (127.0.0.1) com X-Forwarded-For contendo múltiplos IPs -> extrai o primeiro
+        trusted_req_xff = build_req("127.0.0.1", {"X-Forwarded-For": "203.0.113.195, 10.0.0.1"})
+        assert _extract_client_ip(trusted_req_xff) == "203.0.113.195"
 
-    # 3. Proxy confiável (testserver) com X-Real-IP -> extrai X-Real-IP
-    trusted_req_real_ip = build_req("testserver", {"X-Real-IP": "198.51.100.77"})
-    assert _extract_client_ip(trusted_req_real_ip) == "198.51.100.77"
+        # 3. Proxy confiável (testserver) com X-Real-IP -> extrai X-Real-IP
+        trusted_req_real_ip = build_req("testserver", {"X-Real-IP": "198.51.100.77"})
+        assert _extract_client_ip(trusted_req_real_ip) == "198.51.100.77"
 
-    # 4. Proxy confiável sem nenhum cabeçalho de proxy -> retorna o próprio host
-    trusted_req_direct = build_req("localhost")
-    assert _extract_client_ip(trusted_req_direct) == "localhost"
+        # 4. Proxy confiável sem nenhum cabeçalho de proxy -> retorna o próprio host
+        trusted_req_direct = build_req("localhost")
+        assert _extract_client_ip(trusted_req_direct) == "localhost"
 
-    # 5. Request sem client -> fallback seguro para 127.0.0.1
-    no_client_req = build_req(None)
-    assert _extract_client_ip(no_client_req) == "127.0.0.1"
+        # 5. Request sem client -> fallback seguro para 127.0.0.1
+        no_client_req = build_req(None)
+        assert _extract_client_ip(no_client_req) == "127.0.0.1"
 
-    # 6. Proxy confiável Docker bridge (172.20.0.3) com X-Real-IP -> extrai X-Real-IP
-    docker_req_real_ip = build_req("172.20.0.3", {"X-Real-IP": "203.0.113.50"})
-    assert _extract_client_ip(docker_req_real_ip) == "203.0.113.50"
+        # 6. Proxy confiável Docker bridge (172.20.0.3) com X-Real-IP -> extrai X-Real-IP
+        docker_req_real_ip = build_req("172.20.0.3", {"X-Real-IP": "203.0.113.50"})
+        assert _extract_client_ip(docker_req_real_ip) == "203.0.113.50"
 
-    # 7. Proxy confiável (172.20.0.3) com X-Forwarded-For contendo prefixo forjado -> extrai o IP real do cliente (à direita)
-    docker_req_spoofed = build_req("172.20.0.3", {"X-Forwarded-For": "10.99.0.1, 1.2.3.4"})
-    assert _extract_client_ip(docker_req_spoofed) == "1.2.3.4"
+        # 7. Proxy confiável (172.20.0.3) com X-Forwarded-For contendo prefixo forjado -> extrai o IP real do cliente (à direita)
+        docker_req_spoofed = build_req("172.20.0.3", {"X-Forwarded-For": "10.99.0.1, 1.2.3.4"})
+        assert _extract_client_ip(docker_req_spoofed) == "1.2.3.4"
 
-    # 8. Proxy confiável onde todos os IPs em X-Forwarded-For são privados -> retorna o IP original interno (primeiro)
-    internal_chain_req = build_req("172.20.0.3", {"X-Forwarded-For": "10.0.0.1, 10.0.0.2"})
-    assert _extract_client_ip(internal_chain_req) == "10.0.0.1"
+        # 8. Proxy confiável onde todos os IPs em X-Forwarded-For são privados (não confiáveis) -> retorna o IP original (à direita)
+        internal_chain_req = build_req("172.20.0.3", {"X-Forwarded-For": "10.99.0.1, 10.99.0.2"})
+        assert _extract_client_ip(internal_chain_req) == "10.99.0.2"
 
-    # 9. Proxy confiável com X-Real-IP contendo apenas espaços -> cai para X-Forwarded-For ou host
-    empty_real_ip_req = build_req("127.0.0.1", {"X-Real-IP": "   ", "X-Forwarded-For": "203.0.113.77"})
-    assert _extract_client_ip(empty_real_ip_req) == "203.0.113.77"
+        # 9. Proxy confiável com X-Real-IP contendo apenas espaços -> cai para X-Forwarded-For ou host
+        empty_real_ip_req = build_req("127.0.0.1", {"X-Real-IP": "   ", "X-Forwarded-For": "203.0.113.77"})
+        assert _extract_client_ip(empty_real_ip_req) == "203.0.113.77"
 
-    # 10. Proxy confiável com X-Forwarded-For contendo apenas espaços -> cai para client_host
-    empty_xff_req = build_req("127.0.0.1", {"X-Forwarded-For": "   "})
-    assert _extract_client_ip(empty_xff_req) == "127.0.0.1"
+        # 10. Proxy confiável com X-Forwarded-For contendo apenas espaços -> cai para client_host
+        empty_xff_req = build_req("127.0.0.1", {"X-Forwarded-For": "   "})
+        assert _extract_client_ip(empty_xff_req) == "127.0.0.1"
 
-    # 11. Host não resolvível / inválido -> não é proxy confiável e não dispara exceção
-    invalid_host_req = build_req("invalid_hostname_format", {"X-Real-IP": "1.2.3.4"})
-    assert _extract_client_ip(invalid_host_req) == "invalid_hostname_format"
+        # 11. Proxy confiável onde todas as entradas X-Forwarded-For são proxies confiáveis -> retorna a primeira
+        all_trusted_xff_req = build_req("127.0.0.1", {"X-Forwarded-For": "127.0.0.1, 127.0.0.2"})
+        assert _extract_client_ip(all_trusted_xff_req) == "127.0.0.1"
 
-    # 12. Validação direta do helper _is_trusted_proxy
-    from src.api.routes import _is_trusted_proxy
-    assert _is_trusted_proxy("") is False
-    assert _is_trusted_proxy(None) is False
-    assert _is_trusted_proxy("127.0.0.1") is True
-    assert _is_trusted_proxy("::1") is True
-    assert _is_trusted_proxy("localhost") is True
-    assert _is_trusted_proxy("testserver") is True
-    assert _is_trusted_proxy("172.20.0.5") is True
-    assert _is_trusted_proxy("10.10.10.10") is True
-    assert _is_trusted_proxy("192.168.1.1") is True
-    assert _is_trusted_proxy("203.0.113.1") is False
-    assert _is_trusted_proxy("not-an-ip") is False
+        # 12. Host não resolvível / inválido -> não é proxy confiável e não dispara exceção
+        invalid_host_req = build_req("invalid_hostname_format", {"X-Real-IP": "1.2.3.4"})
+        assert _extract_client_ip(invalid_host_req) == "invalid_hostname_format"
+
+        # 13. Validação direta do helper _is_trusted_proxy: apenas loopback e TRUSTED_PROXIES
+        assert _is_trusted_proxy("") is False
+        assert _is_trusted_proxy(None) is False
+        assert _is_trusted_proxy("127.0.0.1") is True
+        assert _is_trusted_proxy("127.0.0.2") is True  # loopback subnet não explícito em set
+        assert _is_trusted_proxy("::1") is True
+        assert _is_trusted_proxy("localhost") is True
+        assert _is_trusted_proxy("testserver") is True
+        assert _is_trusted_proxy("172.20.0.5") is True  # confiável via CIDR 172.20.0.0/16
+        assert _is_trusted_proxy("10.10.10.10") is False  # rede privada 10/8 não é confiável automaticamente
+        assert _is_trusted_proxy("192.168.1.1") is False  # rede privada 192.168/16 não é confiável automaticamente
+        assert _is_trusted_proxy("203.0.113.1") is False
+        assert _is_trusted_proxy("not-an-ip") is False
+    finally:
+        settings.TRUSTED_PROXIES.discard("172.20.0.0/16")
+        settings.TRUSTED_PROXIES.discard("10.0.0.1")
 
 
 def test_login_rate_limiting_blocks_spoofed_x_forwarded_for(db_session):
@@ -253,10 +265,12 @@ def test_login_rate_limiting_blocks_spoofed_x_forwarded_for_through_trusted_prox
     from starlette.testclient import TestClient
     from src.main import app
     from src.core.database import get_db
+    from src.core.config import settings
 
     def _override_get_db():
         yield db_session
 
+    settings.TRUSTED_PROXIES.add("172.20.0.2")
     app.dependency_overrides[get_db] = _override_get_db
     try:
         # Simula requisições passando por proxy Docker confiável (172.20.0.2)
@@ -288,6 +302,7 @@ def test_login_rate_limiting_blocks_spoofed_x_forwarded_for_through_trusted_prox
         )
         assert legit_resp.status_code == 401
     finally:
+        settings.TRUSTED_PROXIES.discard("172.20.0.2")
         app.dependency_overrides.clear()
 
 
@@ -522,6 +537,13 @@ def test_security_db_session_and_error_handling(monkeypatch, db_session):
     assert sess == mock_session
     assert close_needed is True
 
+    # 2b. _get_db_session com exceção ao instanciar SessionLocal
+    monkeypatch.setattr("src.core.database.SessionLocal", MagicMock(side_effect=Exception("SessionLocal failed")))
+    sess_err, close_err = _get_db_session(None)
+    assert sess_err is None
+    assert close_err is False
+    monkeypatch.setattr("src.core.database.SessionLocal", lambda: mock_session)
+
     # 3. clean_expired_revoked_tokens com erro no execute (cobre rollback e finally close)
     mock_session.execute.side_effect = Exception("DB error")
     deleted = clean_expired_revoked_tokens(None)
@@ -551,6 +573,9 @@ def test_security_db_session_and_error_handling(monkeypatch, db_session):
     sec._revoked_tokens.discard("remote_error_tok")
     assert is_token_revoked("remote_error_tok", None) is False
     mock_session.close.assert_called()
+
+    # Restaura monkeypatch para executar testes em memória / SQLite
+    monkeypatch.undo()
 
     # 7. revoke_token com token sem exp e token sem jti
     import jwt

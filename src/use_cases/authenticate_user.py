@@ -62,10 +62,12 @@ class AuthenticateUserUseCase:
             clean_email = (email or "").lower().strip()
             clean_ip = (ip_address or "").strip()
             self.db.execute(
-                text(
-                    "SELECT pg_advisory_xact_lock(hashtext(:email_key)), pg_advisory_xact_lock(hashtext(:ip_key))"
-                ),
-                {"email_key": f"login_email_{clean_email}", "ip_key": f"login_ip_{clean_ip}"},
+                text("SELECT pg_advisory_xact_lock(1, hashtext(:email_key))"),
+                {"email_key": f"login_email_{clean_email}"},
+            )
+            self.db.execute(
+                text("SELECT pg_advisory_xact_lock(2, hashtext(:ip_key))"),
+                {"ip_key": f"login_ip_{clean_ip}"},
             )
         else:
             _rate_limit_lock.acquire()

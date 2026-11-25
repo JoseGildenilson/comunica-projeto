@@ -18,26 +18,30 @@ from src.use_cases.authenticate_user import (
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Autenticação"])
 
-TRUSTED_NETWORKS = (
+LOOPBACK_NETWORKS = (
     ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),
-    ipaddress.ip_network("fe80::/10"),
 )
 
 
 def _is_trusted_proxy(host: str) -> bool:
-    """Verifica se o host de origem é um proxy confiável (configurado em settings ou rede privada/Docker)."""
+    """Verifica se o host de origem é um proxy confiável (loopback ou configurado em settings.TRUSTED_PROXIES)."""
     if not host:
         return False
     if host in settings.TRUSTED_PROXIES:
         return True
     try:
         ip = ipaddress.ip_address(host)
-        return any(ip in net for net in TRUSTED_NETWORKS)
+        if any(ip in net for net in LOOPBACK_NETWORKS):
+            return True
+        for entry in settings.TRUSTED_PROXIES:
+            try:
+                net = ipaddress.ip_network(entry, strict=False)
+                if ip in net:
+                    return True
+            except ValueError:
+                pass
+        return False
     except ValueError:
         return False
 
