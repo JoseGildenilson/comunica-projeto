@@ -70,7 +70,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           setError('Credenciais inválidas. Verifique seu email e senha.');
         } else {
           setRateLimitBlocked(false);
-          setError(formatApiError(err, 'Erro ao realizar login.'));
+          setError(err.response?.data?.detail ? formatApiError(err, 'Erro ao realizar login.') : 'Erro ao realizar login.');
         }
       } else {
         setRateLimitBlocked(false);

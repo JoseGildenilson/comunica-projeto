@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { attachAuthRefreshInterceptor } from './client';
 import {
   Equipment,
   EquipmentCreatePayload,
@@ -26,6 +27,9 @@ export const catalogHttpClient = axios.create({
     'Content-Type': 'application/json',
   },
 });
+
+attachAuthRefreshInterceptor(equipmentHttpClient);
+attachAuthRefreshInterceptor(catalogHttpClient);
 
 const getCatalogEndpoint = (category: string): string => {
   const norm = category.toLowerCase();

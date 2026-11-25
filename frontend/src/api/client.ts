@@ -1,4 +1,4 @@
-import axios, { AxiosError, InternalAxiosRequestConfig } from 'axios';
+import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -33,51 +33,55 @@ const processQueue = (error: unknown) => {
   failedQueue = [];
 };
 
-apiClient.interceptors.response.use(
-  (response) => response,
-  async (error: AxiosError) => {
-    const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
+export const attachAuthRefreshInterceptor = (instance: AxiosInstance) => {
+  instance.interceptors.response.use(
+    (response) => response,
+    async (error: AxiosError) => {
+      const originalRequest = error.config as InternalAxiosRequestConfig & { _retry?: boolean };
 
-    if (!error.response || error.response.status !== 401) {
-      return Promise.reject(error);
-    }
-
-    // Rotas de login ou refresh que retornam 401 não devem disparar novo refresh
-    const url = originalRequest?.url || '';
-    if (url.includes('/auth/login') || url.includes('/auth/refresh')) {
-      if (onLogoutCallback && url.includes('/auth/refresh')) {
-        onLogoutCallback();
+      if (!error.response || error.response.status !== 401) {
+        return Promise.reject(error);
       }
-      return Promise.reject(error);
-    }
 
-    if (originalRequest._retry) {
-      return Promise.reject(error);
-    }
-
-    if (isRefreshing) {
-      return new Promise((resolve, reject) => {
-        failedQueue.push({ resolve, reject });
-      })
-        .then(() => apiClient(originalRequest))
-        .catch((err) => Promise.reject(err));
-    }
-
-    originalRequest._retry = true;
-    isRefreshing = true;
-
-    try {
-      await apiClient.post('/auth/refresh');
-      processQueue(null);
-      return apiClient(originalRequest);
-    } catch (refreshError) {
-      processQueue(refreshError);
-      if (onLogoutCallback) {
-        onLogoutCallback();
+      // Rotas de login ou refresh que retornam 401 não devem disparar novo refresh
+      const url = originalRequest?.url || '';
+      if (url.includes('/auth/login') || url.includes('/auth/refresh')) {
+        if (onLogoutCallback && url.includes('/auth/refresh')) {
+          onLogoutCallback();
+        }
+        return Promise.reject(error);
       }
-      return Promise.reject(refreshError);
-    } finally {
-      isRefreshing = false;
+
+      if (originalRequest._retry) {
+        return Promise.reject(error);
+      }
+
+      if (isRefreshing) {
+        return new Promise((resolve, reject) => {
+          failedQueue.push({ resolve, reject });
+        })
+          .then(() => instance(originalRequest))
+          .catch((err) => Promise.reject(err));
+      }
+
+      originalRequest._retry = true;
+      isRefreshing = true;
+
+      try {
+        await apiClient.post('/auth/refresh');
+        processQueue(null);
+        return instance(originalRequest);
+      } catch (refreshError) {
+        processQueue(refreshError);
+        if (onLogoutCallback) {
+          onLogoutCallback();
+        }
+        return Promise.reject(refreshError);
+      } finally {
+        isRefreshing = false;
+      }
     }
-  }
-);
+  );
+};
+
+attachAuthRefreshInterceptor(apiClient);

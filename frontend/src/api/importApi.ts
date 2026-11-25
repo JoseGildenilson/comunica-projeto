@@ -1,5 +1,7 @@
 import { equipmentHttpClient } from './equipmentApi';
 
+export const importHttpClient = equipmentHttpClient;
+
 export interface SpreadsheetRowPreview {
   row_number: number;
   equipment_type?: string | null;
