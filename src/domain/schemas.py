@@ -1,6 +1,7 @@
 """Schemas Pydantic para validação e transporte de dados (DTOs)."""
 
 import ipaddress
+import re
 from datetime import datetime, timezone
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
@@ -244,6 +245,35 @@ class EquipmentMaintenanceResponse(BaseModel):
 
 # --- Schemas de Equipamentos (Patrimônio) ---
 
+MAC_REGEX = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$")
+
+
+def validate_ieee802_mac(v: str | None) -> str | None:
+    if v is None or not str(v).strip():
+        return None
+    clean = str(v).strip()
+    if not MAC_REGEX.match(clean):
+        raise ValueError(
+            f"Endereço MAC inválido: '{clean}'. Deve seguir o formato IEEE 802 (ex: 00:1A:2B:3C:4D:5E ou 00-1A-2B-3C-4D-5E)."
+        )
+    return clean.upper()
+
+
+def validate_patrimony_str(v: str | None) -> str | None:
+    if v is None:
+        return None
+    clean = str(v).strip()
+    if not clean:
+        raise ValueError("Número de patrimônio não pode ser vazio ou conter apenas espaços.")
+    return clean
+
+
+def normalize_optional_str(v: str | None) -> str | None:
+    if v is None:
+        return None
+    clean = str(v).strip()
+    return clean if clean else None
+
 
 def validate_host_ip(v: str | None) -> str | None:
     if v is None or not str(v).strip():
@@ -295,10 +325,33 @@ class EquipmentCreate(BaseModel):
     )
     notes: str | None = Field(default=None, description="Observações")
 
+    @field_validator("patrimony_number")
+    @classmethod
+    def validate_patrimony(cls, v: str) -> str:
+        return validate_patrimony_str(v)
+
     @field_validator("ip_address")
     @classmethod
     def validate_ip(cls, v: str | None) -> str | None:
         return validate_host_ip(v)
+
+    @field_validator("mac_address")
+    @classmethod
+    def validate_mac(cls, v: str | None) -> str | None:
+        return validate_ieee802_mac(v)
+
+    @field_validator(
+        "printer_identifier",
+        "serial_number",
+        "hostname",
+        "brand",
+        "model",
+        "notes",
+        "description",
+    )
+    @classmethod
+    def normalize_str(cls, v: str | None) -> str | None:
+        return normalize_optional_str(v)
 
 
 class EquipmentUpdate(BaseModel):
@@ -318,11 +371,35 @@ class EquipmentUpdate(BaseModel):
     printer_identifier: str | None = None
     windows_product_key: str | None = None
     notes: str | None = None
+    version_id: int | None = None
+
+    @field_validator("patrimony_number")
+    @classmethod
+    def validate_patrimony(cls, v: str | None) -> str | None:
+        return validate_patrimony_str(v)
 
     @field_validator("ip_address")
     @classmethod
     def validate_ip(cls, v: str | None) -> str | None:
         return validate_host_ip(v)
+
+    @field_validator("mac_address")
+    @classmethod
+    def validate_mac(cls, v: str | None) -> str | None:
+        return validate_ieee802_mac(v)
+
+    @field_validator(
+        "printer_identifier",
+        "serial_number",
+        "hostname",
+        "brand",
+        "model",
+        "notes",
+        "description",
+    )
+    @classmethod
+    def normalize_str(cls, v: str | None) -> str | None:
+        return normalize_optional_str(v)
 
 
 class EquipmentListItemResponse(BaseModel):
@@ -346,6 +423,7 @@ class EquipmentListItemResponse(BaseModel):
     printer_identifier: str | None = None
     windows_product_key: str | None = None
     notes: str | None = None
+    last_maintenance_at: datetime | None = None
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
@@ -356,6 +434,7 @@ class EquipmentListItemResponse(BaseModel):
 class EquipmentResponse(EquipmentListItemResponse):
     """Schema de resposta completo do equipamento com históricos."""
 
+    version_id: int = 1
     movements: list[EquipmentMovementResponse] = []
     maintenances: list[EquipmentMaintenanceResponse] = []
 
