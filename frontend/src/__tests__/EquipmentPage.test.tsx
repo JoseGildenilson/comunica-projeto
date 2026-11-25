@@ -267,6 +267,8 @@ describe('Páginas e Componentes de Equipamentos (Frontend)', () => {
     });
     (equipmentApi.getTags as ReturnType<typeof vi.fn>).mockResolvedValue([
       { id: 1, category: 'tipo', name: 'Notebook' },
+      { id: 2, category: 'localizacao', name: 'TI' },
+      { id: 3, category: 'situacao', name: 'Em uso' },
     ]);
     (equipmentApi.getEquipments as ReturnType<typeof vi.fn>).mockResolvedValue({
       items: [
@@ -313,6 +315,8 @@ describe('Páginas e Componentes de Equipamentos (Frontend)', () => {
     });
     (equipmentApi.getTags as ReturnType<typeof vi.fn>).mockResolvedValue([
       { id: 1, category: 'tipo', name: 'Notebook' },
+      { id: 2, category: 'localizacao', name: 'TI' },
+      { id: 3, category: 'situacao', name: 'Em uso' },
     ]);
     (equipmentApi.getEquipments as ReturnType<typeof vi.fn>).mockResolvedValue({
       items: [],
@@ -368,6 +372,7 @@ describe('Páginas e Componentes de Equipamentos (Frontend)', () => {
     });
     fireEvent.click(screen.getByTestId('new-equipment-btn'));
     expect(await screen.findByText('CADASTRO DE ATIVO')).toBeInTheDocument();
+    fireEvent.change(screen.getByPlaceholderText('ex: PAT-10342'), { target: { value: 'PAT-88' } });
     fireEvent.change(screen.getByPlaceholderText('ex: SN12345678'), { target: { value: 'SN-88' } });
     fireEvent.change(screen.getByPlaceholderText('ex: Dell OptiPlex 7090 Core i7 16GB SSD 512GB'), { target: { value: 'OptiPlex' } });
     fireEvent.click(screen.getByRole('button', { name: /cadastrar equipamento/i }));

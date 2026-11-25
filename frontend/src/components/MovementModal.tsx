@@ -11,6 +11,7 @@ interface MovementModalProps {
   locations: EquipmentTag[];
   onClose: () => void;
   onSuccess: () => void;
+  onLocationCreated?: (newLocation: EquipmentTag) => void;
 }
 
 export const MovementModal: React.FC<MovementModalProps> = ({
@@ -20,22 +21,49 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   locations,
   onClose,
   onSuccess,
+  onLocationCreated,
 }) => {
   const [localLocations, setLocalLocations] = useState<EquipmentTag[]>(locations);
-  const [destinationLocation, setDestinationLocation] = useState(locations[0]?.name || 'TI');
+  const [destinationSectorId, setDestinationSectorId] = useState<number | ''>('');
   const [newLocationInput, setNewLocationInput] = useState<string | null>(null);
   const [creatingLocation, setCreatingLocation] = useState(false);
-  const [movementDate, setMovementDate] = useState(new Date().toISOString().substring(0, 10));
+  
+  // Data inicial usando formato local YYYY-MM-DD
+  const getTodayLocal = () => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, '0');
+    const day = String(now.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const [movementDate, setMovementDate] = useState(getTodayLocal());
   const [notes, setNotes] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Reseta estado ao reabrir e inicializa destino sem fallback hardcoded 'TI'
   useEffect(() => {
-    setLocalLocations(locations);
-    if (locations.length > 0 && !destinationLocation) {
-      setDestinationLocation(locations[0].name);
+    if (isOpen) {
+      setLocalLocations(locations);
+      setError(null);
+      setNewLocationInput(null);
+      setNotes('');
+      setMovementDate(getTodayLocal());
+
+      // Seleciona o primeiro setor que NÃO seja o currentLocation
+      const available = locations.filter(
+        (l) => l.name.trim().toLowerCase() !== (currentLocation || '').trim().toLowerCase()
+      );
+      if (available.length > 0) {
+        setDestinationSectorId(available[0].id);
+      } else if (locations.length > 0) {
+        setDestinationSectorId(locations[0].id);
+      } else {
+        setDestinationSectorId('');
+      }
     }
-  }, [locations]);
+  }, [isOpen, locations, currentLocation]);
 
   const handleCreateLocation = async () => {
     if (!newLocationInput || !newLocationInput.trim()) return;
@@ -44,10 +72,14 @@ export const MovementModal: React.FC<MovementModalProps> = ({
     try {
       const created = await equipmentApi.createTag('localizacao', newLocationInput.trim());
       setLocalLocations((prev) => [...prev, created]);
-      setDestinationLocation(created.name);
+      setDestinationSectorId(created.id);
       setNewLocationInput(null);
+      if (onLocationCreated) {
+        onLocationCreated(created);
+      }
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao criar nova localização.'));
+      const fallback = 'Erro ao criar nova localização.';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setCreatingLocation(false);
     }
@@ -58,30 +90,43 @@ export const MovementModal: React.FC<MovementModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (!destinationSectorId) {
+      setError('Selecione um setor de destino válido.');
+      return;
+    }
+
     setLoading(true);
 
     try {
-      // Find sector IDs from localLocations
+      // Find origin sector ID from localLocations if possible
       const originMatch = localLocations.find(
         (l) => l.name.trim().toLowerCase() === (currentLocation || '').trim().toLowerCase()
       );
-      const destMatch = localLocations.find(
-        (l) => l.name.trim().toLowerCase() === (destinationLocation || '').trim().toLowerCase()
-      );
 
-      const originId = originMatch?.id || 1;
-      const destId = destMatch?.id || 1;
+      // Preservar data/hora local
+      let isoDate: string;
+      const todayStr = getTodayLocal();
+      if (movementDate === todayStr) {
+        isoDate = new Date().toISOString();
+      } else {
+        // Se for outra data, usar horário do meio do dia local para não recuar na conversão UTC
+        const [y, m, d] = movementDate.split('-').map(Number);
+        const localD = new Date(y, m - 1, d, 12, 0, 0);
+        isoDate = localD.toISOString();
+      }
 
       await equipmentApi.recordMovement(equipmentId, {
-        origin_sector_id: originId,
-        destination_sector_id: destId,
-        movement_date: new Date(movementDate).toISOString(),
+        origin_sector_id: originMatch ? originMatch.id : undefined,
+        destination_sector_id: Number(destinationSectorId),
+        movement_date: isoDate,
         notes: notes.trim() || undefined,
       });
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao registrar movimentação'));
+      const fallback = 'Erro ao registrar movimentação';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setLoading(false);
     }
@@ -161,12 +206,14 @@ export const MovementModal: React.FC<MovementModalProps> = ({
             ) : (
               <div className="space-y-1">
                 <select
-                  value={destinationLocation}
-                  onChange={(e) => setDestinationLocation(e.target.value)}
+                  value={destinationSectorId}
+                  onChange={(e) => setDestinationSectorId(Number(e.target.value))}
+                  required
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none"
                 >
+                  <option value="" disabled>Selecione um setor...</option>
                   {localLocations.map((loc) => (
-                    <option key={loc.id} value={loc.name}>{loc.name}</option>
+                    <option key={loc.id} value={loc.id}>{loc.name}</option>
                   ))}
                 </select>
                 <button

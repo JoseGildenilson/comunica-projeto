@@ -138,7 +138,7 @@ describe('Componente ManageTagsModal', () => {
     await user.click(saveBtn);
 
     await waitFor(() => {
-      expect(equipmentApi.updateTag).toHaveBeenCalledWith(1, 'Laptop');
+      expect(equipmentApi.updateTag).toHaveBeenCalledWith(1, 'Laptop', 'tipo');
       expect(onTagsUpdated).toHaveBeenCalled();
       expect(screen.getByText('Tag renomeada com sucesso.')).toBeInTheDocument();
     });
@@ -163,7 +163,7 @@ describe('Componente ManageTagsModal', () => {
     await user.click(confirmBtn);
 
     await waitFor(() => {
-      expect(equipmentApi.deleteTag).toHaveBeenCalledWith(1);
+      expect(equipmentApi.deleteTag).toHaveBeenCalledWith(1, 'tipo');
       expect(onTagsUpdated).toHaveBeenCalled();
       expect(screen.getByText('Tag excluída com sucesso.')).toBeInTheDocument();
     });

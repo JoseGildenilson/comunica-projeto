@@ -11,7 +11,6 @@ import {
   Calendar,
   Key,
   Edit,
-  Trash2,
   Save,
   X,
   AlertCircle,
@@ -25,6 +24,7 @@ import {
   Printer,
   Smartphone,
   ArrowRight,
+  CheckCircle2,
 } from 'lucide-react';
 import { equipmentApi } from '../api/equipmentApi';
 import { Equipment, EquipmentMaintenance, EquipmentMovement, EquipmentTag } from '../types/equipment';
@@ -63,8 +63,16 @@ export const EquipmentDetailPage: React.FC = () => {
   const [newInlineTag, setNewInlineTag] = useState<{ category: string; value: string } | null>(null);
   const [creatingInlineTag, setCreatingInlineTag] = useState(false);
 
-  // Toggle mask for Windows Key
+  // Windows Key decryption and reveal state (Bug #7)
   const [showWindowsKey, setShowWindowsKey] = useState(false);
+  const [revealedWindowsKey, setRevealedWindowsKey] = useState<string | null>(null);
+  const [loadingWindowsKey, setLoadingWindowsKey] = useState(false);
+
+  // Complete maintenance modal state (Bug #4)
+  const [completingMaintenance, setCompletingMaintenance] = useState<EquipmentMaintenance | null>(null);
+  const [completeStatusId, setCompleteStatusId] = useState<number | ''>('');
+  const [completeNotes, setCompleteNotes] = useState('');
+  const [submittingComplete, setSubmittingComplete] = useState(false);
 
   // Batch Editing Mode State (RN-EQ-08 / RN-7.3)
   const [isEditing, setIsEditing] = useState(false);
@@ -74,11 +82,11 @@ export const EquipmentDetailPage: React.FC = () => {
     hostname: '',
     description: '',
     brand: '',
-    product_number: '',
+    model: '',
     equipment_type: '',
     location: '',
     status: '',
-    windows_key: '',
+    windows_product_key: '',
     last_maintenance_at: '',
     notes: '',
   });
@@ -135,16 +143,46 @@ export const EquipmentDetailPage: React.FC = () => {
       hostname: data.hostname || '',
       description: data.description || '',
       brand: data.brand || '',
-      product_number: data.product_number || '',
+      model: data.model || data.product_number || '',
       equipment_type: rawType || '',
       location: rawLocation || '',
       status: rawStatus || '',
-      windows_key: data.windows_key || '',
+      windows_product_key: '',
       last_maintenance_at: data.last_maintenance_at
         ? new Date(data.last_maintenance_at).toISOString().substring(0, 10)
         : '',
       notes: data.notes || '',
     });
+  };
+
+  const handleToggleWindowsKey = async () => {
+    if (!equipment) return;
+    if (showWindowsKey) {
+      setShowWindowsKey(false);
+      return;
+    }
+
+    if (revealedWindowsKey) {
+      setShowWindowsKey(true);
+      return;
+    }
+
+    if (equipment.windows_key && equipment.windows_key !== '••••••••••••••••' && equipment.windows_key !== '•••••••••••••••••••••••••') {
+      setRevealedWindowsKey(equipment.windows_key);
+      setShowWindowsKey(true);
+      return;
+    }
+
+    setLoadingWindowsKey(true);
+    try {
+      const res = await equipmentApi.getWindowsKey(equipment.id);
+      setRevealedWindowsKey(res.windows_product_key);
+      setShowWindowsKey(true);
+    } catch (err: any) {
+      setError(formatApiError(err, 'Erro ao revelar chave do Windows.'));
+    } finally {
+      setLoadingWindowsKey(false);
+    }
   };
 
   const handleCreateInlineTag = async (category: string) => {
@@ -203,27 +241,37 @@ export const EquipmentDetailPage: React.FC = () => {
         (s) => s.name.trim().toLowerCase() === editForm.status.trim().toLowerCase()
       );
 
-      const updated = await equipmentApi.updateEquipment(equipment.id, {
+      const payload: any = {
+        version_id: equipment.version_id,
         serial_number: editForm.serial_number.trim() || null,
         patrimony_number: editForm.patrimony_number.trim() || null,
         hostname: editForm.hostname.trim() || null,
         description: editForm.description.trim() || null,
         brand: editForm.brand.trim() || null,
-        model: editForm.product_number.trim() || null,
-        product_number: editForm.product_number.trim() || null,
+        model: editForm.model.trim() || null,
         equipment_type: editForm.equipment_type,
         equipment_type_id: typeMatch?.id,
         location: editForm.location,
         sector_id: locMatch?.id,
         status: editForm.status,
         status_id: statusMatch?.id,
-        windows_product_key: editForm.windows_key.trim() || null,
-        windows_key: editForm.windows_key.trim() || null,
+        last_maintenance_at: editForm.last_maintenance_at
+          ? new Date(editForm.last_maintenance_at).toISOString()
+          : null,
         notes: editForm.notes.trim() || null,
-      });
+      };
+
+      // Bug #7 / #8: NÃO enviar windows_product_key se não foi alterada nem digitada
+      if (editForm.windows_product_key.trim()) {
+        payload.windows_product_key = editForm.windows_product_key.trim();
+      }
+
+      const updated = await equipmentApi.updateEquipment(equipment.id, payload);
 
       setEquipment(updated);
       setIsEditing(false);
+      setRevealedWindowsKey(null);
+      setShowWindowsKey(false);
     } catch (err: any) {
       setError(formatApiError(err, 'Erro ao salvar alterações do equipamento'));
     } finally {
@@ -231,15 +279,29 @@ export const EquipmentDetailPage: React.FC = () => {
     }
   };
 
-  const handleDeleteMaintenance = async (maintId: number) => {
-    if (!equipment) return;
-    if (!window.confirm('Deseja realmente excluir este registro de manutenção?')) return;
+  const handleOpenCompleteModal = (maint: EquipmentMaintenance) => {
+    setCompletingMaintenance(maint);
+    setCompleteStatusId(statuses[0]?.id || '');
+    setCompleteNotes('');
+  };
 
+  const handleConfirmCompleteMaintenance = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!equipment || !completingMaintenance || !completeStatusId) return;
+
+    setSubmittingComplete(true);
     try {
-      await equipmentApi.deleteMaintenance(equipment.id, maintId);
+      await equipmentApi.completeMaintenance(equipment.id, completingMaintenance.id, {
+        new_status_id: Number(completeStatusId),
+        completed_at: new Date().toISOString(),
+        notes: completeNotes.trim() || undefined,
+      });
+      setCompletingMaintenance(null);
       fetchEquipmentDetail(equipment.id);
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao excluir manutenção'));
+      setError(formatApiError(err, 'Erro ao concluir manutenção'));
+    } finally {
+      setSubmittingComplete(false);
     }
   };
 
@@ -252,32 +314,36 @@ export const EquipmentDetailPage: React.FC = () => {
     });
   };
 
-  // Unified chronological activity log (Movements + Maintenances)
-  const activityLog = useMemo<ActivityItem[]>(() => {
+  const formatDateTime = (dateStr?: string | null) => {
+    if (!dateStr) return 'Data não informada';
+    return new Date(dateStr).toLocaleString('pt-BR', {
+      day: '2-digit',
+      month: '2-digit',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  };
+
+  // Merge movements and maintenances into chronological timeline
+  const activities: ActivityItem[] = useMemo(() => {
     if (!equipment) return [];
-    const items: ActivityItem[] = [];
+    const movs: ActivityItem[] = (equipment.movements || []).map((m) => ({
+      id: `mov-${m.id}`,
+      itemType: 'movement',
+      date: m.movement_date || m.created_at,
+      movement: m,
+    }));
+    const maints: ActivityItem[] = (equipment.maintenances || []).map((m) => ({
+      id: `maint-${m.id}`,
+      itemType: 'maintenance',
+      date: (m as any).started_at || m.maintenance_date || m.created_at,
+      maintenance: m,
+    }));
 
-    (equipment.movements || []).forEach((mov) => {
-      items.push({
-        id: `mov-${mov.id}`,
-        itemType: 'movement',
-        date: (mov as any).movement_date || mov.created_at,
-        movement: mov,
-      });
-    });
-
-    (equipment.maintenances || []).forEach((maint) => {
-      items.push({
-        id: `maint-${maint.id}`,
-        itemType: 'maintenance',
-        date: (maint as any).started_at || maint.maintenance_date || maint.created_at,
-        maintenance: maint,
-      });
-    });
-
-    // Sort descending by date
-    items.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
-    return items;
+    return [...movs, ...maints].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
   }, [equipment]);
 
   const renderStatusPill = (status?: any) => {
@@ -324,131 +390,118 @@ export const EquipmentDetailPage: React.FC = () => {
     );
   };
 
-  const getEquipmentTypeIcon = (type?: any) => {
-    const raw = typeof type === 'object' && type !== null ? type.name : type;
-    const t = String(raw || '').toLowerCase();
-    if (t.includes('notebook') || t.includes('laptop')) return <Laptop className="w-4 h-4 text-[#9E9E9E]" />;
-    if (t.includes('monitor') || t.includes('tela')) return <Monitor className="w-4 h-4 text-[#9E9E9E]" />;
-    if (t.includes('impressora')) return <Printer className="w-4 h-4 text-[#9E9E9E]" />;
-    if (t.includes('celular') || t.includes('tablet')) return <Smartphone className="w-4 h-4 text-[#9E9E9E]" />;
-    return <HardDrive className="w-4 h-4 text-[#9E9E9E]" />;
-  };
-
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#121212] flex flex-col items-center justify-center text-[#9E9E9E]">
-        <div className="w-6 h-6 border-2 border-[#333333] border-t-white rounded-full animate-spin mb-2" />
-        <p className="text-xs font-mono">Carregando prontuário técnico...</p>
+      <div className="min-h-screen bg-[#121212] text-[#E0E0E0] flex flex-col items-center justify-center gap-3">
+        <div className="w-8 h-8 border-2 border-[#333333] border-t-white rounded-full animate-spin" />
+        <p className="text-sm font-medium text-[#9E9E9E]">Carregando prontuário técnico...</p>
       </div>
     );
   }
 
   if (error && !equipment) {
     return (
-      <div className="min-h-screen bg-[#121212] flex flex-col items-center justify-center p-6 text-center">
-        <div className="p-6 bg-[#1E1E1E] border border-[#333333] rounded-lg max-w-md space-y-4">
-          <p className="text-sm font-semibold text-red-400">{error || 'Equipamento não encontrado'}</p>
-          <button
-            onClick={() => navigate('/equipamentos')}
-            className="px-4 py-2 bg-[#333333] hover:bg-[#444444] text-[#E0E0E0] rounded-md text-xs font-semibold cursor-pointer"
-          >
-            Voltar para Equipamentos
-          </button>
+      <div className="min-h-screen bg-[#121212] text-[#E0E0E0] flex flex-col items-center justify-center p-6 space-y-4">
+        <div className="p-4 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-sm max-w-md text-center">
+          {error}
         </div>
+        <button
+          onClick={() => navigate('/equipamentos')}
+          className="px-4 py-2 bg-white text-black font-semibold rounded-md text-sm hover:bg-gray-200 cursor-pointer"
+        >
+          Voltar para a lista
+        </button>
       </div>
     );
   }
 
   if (!equipment) return null;
 
+  const currentSectorName =
+    typeof (equipment as any).sector === 'object' && (equipment as any).sector !== null
+      ? (equipment as any).sector.name
+      : typeof equipment.location === 'object' && equipment.location !== null
+      ? (equipment.location as any).name
+      : equipment.location || (equipment as any).sector || 'Não definido';
+
+  const hasWindowsKey = Boolean(equipment.windows_product_key || equipment.windows_key);
+
   return (
     <div className="min-h-screen bg-[#121212] text-[#E0E0E0] font-sans antialiased flex flex-col selection:bg-zinc-800 selection:text-white">
-      {/* Header Section */}
-      <header className="border-b border-[#333333] bg-[#1E1E1E] px-6 py-4 flex flex-col md:flex-row md:items-center justify-between sticky top-0 z-30 gap-4">
-        <div className="flex items-center gap-4">
-          {/* Back Button */}
-          <button
-            onClick={() => navigate('/equipamentos')}
-            data-testid="back-to-equipments-btn"
-            className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] transition-colors text-sm font-medium text-[#E0E0E0] cursor-pointer"
-            title="Voltar para a listagem de Equipamentos"
-          >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Voltar para equipamentos</span>
-          </button>
-
-          {/* Title & Subtitle */}
-          <div className="ml-2 flex flex-col">
-            <h1 className="text-lg md:text-xl font-semibold text-white tracking-tight">
-              {equipment.description}
-            </h1>
-            <p className="text-[10px] font-semibold tracking-widest text-[#9E9E9E] uppercase font-mono mt-0.5">
-              Prontuário Técnico
-            </p>
+      {/* Top Header */}
+      <header className="border-b border-[#333333] bg-[#1E1E1E]/80 backdrop-blur-md sticky top-0 z-40">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <button
+              onClick={() => navigate('/equipamentos')}
+              data-testid="back-to-equipments-btn"
+              className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4 text-[#9E9E9E]" />
+              <span>Voltar para equipamentos</span>
+            </button>
+            <div className="ml-2 flex flex-col">
+              <h1 className="text-lg md:text-xl font-semibold text-white tracking-tight">
+                {equipment.description}
+              </h1>
+              <p className="text-[10px] font-semibold tracking-widest text-[#9E9E9E] uppercase font-mono mt-0.5">
+                Prontuário Técnico
+              </p>
+            </div>
           </div>
-        </div>
 
-        {/* Action Buttons */}
-        <div className="flex items-center gap-2.5">
-          {!isEditing ? (
-            <>
-              <button
-                onClick={handleStartEdit}
-                data-testid="edit-equipment-btn"
-                className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
-              >
-                <Edit className="w-4 h-4 text-[#9E9E9E]" />
-                <span>Editar</span>
-              </button>
-
-              <button
-                onClick={() => setIsMovementModalOpen(true)}
-                className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
-              >
-                <ArrowRightLeft className="w-4 h-4 text-[#9E9E9E]" />
-                <span>Movimentar</span>
-              </button>
-
-              <button
-                onClick={() => setIsMaintenanceModalOpen(true)}
-                className="flex items-center gap-2 px-4 py-2 rounded-md bg-white hover:bg-gray-200 text-sm font-semibold text-[#121212] transition-colors shadow-sm cursor-pointer active:scale-[0.99]"
-              >
-                <Wrench className="w-4 h-4" />
-                <span>Manutenção</span>
-              </button>
-            </>
-          ) : (
-            <>
-              <button
-                onClick={handleCancelEdit}
-                disabled={saving}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-                <span>Cancelar</span>
-              </button>
-
-              <button
-                onClick={handleSaveEdit}
-                disabled={saving}
-                className="flex items-center gap-1.5 px-4 py-2 rounded-md bg-white hover:bg-gray-200 text-sm font-semibold text-[#121212] transition-colors shadow-sm cursor-pointer disabled:opacity-50"
-              >
-                {saving ? (
-                  <div className="w-4 h-4 border-2 border-[#121212] border-t-transparent rounded-full animate-spin" />
-                ) : (
-                  <>
-                    <Save className="w-4 h-4" />
-                    <span>Salvar alterações</span>
-                  </>
-                )}
-              </button>
-            </>
-          )}
+          <div className="flex items-center gap-2.5">
+            {isEditing ? (
+              <>
+                <button
+                  onClick={handleCancelEdit}
+                  disabled={saving}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
+                >
+                  <X className="w-4 h-4 text-[#9E9E9E]" />
+                  <span>Cancelar</span>
+                </button>
+                <button
+                  onClick={handleSaveEdit}
+                  disabled={saving}
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-md bg-white hover:bg-gray-200 text-sm font-semibold text-[#121212] transition-colors shadow-sm cursor-pointer active:scale-[0.99] disabled:opacity-50"
+                >
+                  <Save className="w-4 h-4" />
+                  <span>{saving ? 'Salvando...' : 'Salvar alterações'}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={handleStartEdit}
+                  data-testid="edit-equipment-btn"
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
+                >
+                  <Edit className="w-4 h-4 text-[#9E9E9E]" />
+                  <span>Editar</span>
+                </button>
+                <button
+                  onClick={() => setIsMovementModalOpen(true)}
+                  className="flex items-center gap-2 px-3 py-1.5 rounded-md border border-[#333333] hover:bg-[#333333] text-sm font-medium text-[#E0E0E0] transition-colors cursor-pointer"
+                >
+                  <ArrowRightLeft className="w-4 h-4 text-[#9E9E9E]" />
+                  <span>Movimentar</span>
+                </button>
+                <button
+                  onClick={() => setIsMaintenanceModalOpen(true)}
+                  className="flex items-center gap-2 px-4 py-2 rounded-md bg-white hover:bg-gray-200 text-sm font-semibold text-[#121212] transition-colors shadow-sm cursor-pointer active:scale-[0.99]"
+                >
+                  <Wrench className="w-4 h-4" />
+                  <span>Registrar Manutenção</span>
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="w-full max-w-7xl mx-auto p-6 md:p-8 flex flex-col gap-6">
+      {/* Main Container */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {error && (
           <div className="p-3.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -456,19 +509,19 @@ export const EquipmentDetailPage: React.FC = () => {
           </div>
         )}
 
-        {/* 3 Technical Cards Grid */}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Card 1: Identificação */}
-          <section className="bg-[#1E1E1E] rounded-lg border border-[#333333] p-6 flex flex-col gap-5 shadow-sm">
+        {/* 3 Overview Cards */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+          {/* Card 1: Identificação Básica */}
+          <section className="bg-[#1E1E1E] rounded-lg border border-[#333333] p-6 flex flex-col gap-4 shadow-sm">
             <div className="flex items-center gap-2 text-[#9E9E9E] font-semibold text-xs uppercase tracking-wider border-b border-[#333333] pb-3">
-              {getEquipmentTypeIcon(equipment.equipment_type)}
-              <h2>Identificação</h2>
+              <HardDrive className="w-4 h-4 text-[#9E9E9E]" />
+              <h2>Identificação do Ativo</h2>
             </div>
 
-            <div className="grid grid-cols-2 gap-y-4 gap-x-4 text-xs">
+            <div className="grid grid-cols-2 gap-4">
               <div>
-                <span className="text-[10px] font-bold text-[#9E9E9E] uppercase tracking-wider block mb-1 font-mono">
-                  Nº Patrimônio
+                <span className="text-[10px] font-bold text-[#9E9E9E] uppercase tracking-wider block mb-1">
+                  Patrimônio
                 </span>
                 {isEditing ? (
                   <input
@@ -478,24 +531,27 @@ export const EquipmentDetailPage: React.FC = () => {
                     className="w-full bg-[#121212] border border-[#333333] rounded-md px-2.5 py-1.5 text-xs text-white outline-none font-mono focus:border-[#9E9E9E]"
                   />
                 ) : (
-                  <span className="text-sm font-semibold text-white font-mono">{equipment.patrimony_number || 'N/A'}</span>
+                  <span className="text-sm font-mono font-medium text-white">
+                    {equipment.patrimony_number || 'Sem patrimônio'}
+                  </span>
                 )}
               </div>
 
               <div>
-                <span className="text-[10px] font-bold text-[#9E9E9E] uppercase tracking-wider block mb-1 font-mono">
-                  Nº Série (SN)
+                <span className="text-[10px] font-bold text-[#9E9E9E] uppercase tracking-wider block mb-1">
+                  Nº de Série
                 </span>
                 {isEditing ? (
                   <input
                     type="text"
-                    required
                     value={editForm.serial_number}
                     onChange={(e) => setEditForm({ ...editForm, serial_number: e.target.value })}
                     className="w-full bg-[#121212] border border-[#333333] rounded-md px-2.5 py-1.5 text-xs text-white outline-none font-mono focus:border-[#9E9E9E]"
                   />
                 ) : (
-                  <span className="text-sm font-medium text-white font-mono">{equipment.serial_number}</span>
+                  <span className="text-sm font-mono font-medium text-white">
+                    {equipment.serial_number || 'Sem número de série'}
+                  </span>
                 )}
               </div>
 
@@ -589,7 +645,7 @@ export const EquipmentDetailPage: React.FC = () => {
 
               <div>
                 <span className="text-[10px] font-bold text-[#9E9E9E] uppercase tracking-wider block mb-1">
-                  Marca &amp; Produto
+                  Marca &amp; Modelo
                 </span>
                 {isEditing ? (
                   <div className="grid grid-cols-2 gap-2">
@@ -602,15 +658,15 @@ export const EquipmentDetailPage: React.FC = () => {
                     />
                     <input
                       type="text"
-                      placeholder="Produto"
-                      value={editForm.product_number}
-                      onChange={(e) => setEditForm({ ...editForm, product_number: e.target.value })}
+                      placeholder="Modelo"
+                      value={editForm.model}
+                      onChange={(e) => setEditForm({ ...editForm, model: e.target.value })}
                       className="w-full bg-[#121212] border border-[#333333] rounded-md px-2 py-1.5 text-xs text-white outline-none font-mono focus:border-[#9E9E9E]"
                     />
                   </div>
                 ) : (
                   <span className="text-xs text-[#E0E0E0]">
-                    {equipment.brand || 'N/A'} {equipment.product_number ? `(${equipment.product_number})` : ''}
+                    {equipment.brand || 'N/A'} {equipment.model || equipment.product_number ? `(${equipment.model || equipment.product_number})` : ''}
                   </span>
                 )}
               </div>
@@ -691,11 +747,7 @@ export const EquipmentDetailPage: React.FC = () => {
                   )
                 ) : (
                   <span className="text-sm font-semibold text-white mt-0.5">
-                    {typeof (equipment as any).sector === 'object' && (equipment as any).sector !== null
-                      ? (equipment as any).sector.name
-                      : typeof equipment.location === 'object' && equipment.location !== null
-                      ? (equipment.location as any).name
-                      : equipment.location || (equipment as any).sector || 'Não definido'}
+                    {currentSectorName}
                   </span>
                 )}
               </div>
@@ -810,7 +862,7 @@ export const EquipmentDetailPage: React.FC = () => {
                     type="date"
                     value={editForm.last_maintenance_at}
                     onChange={(e) => setEditForm({ ...editForm, last_maintenance_at: e.target.value })}
-                    className="w-full bg-[#121212] border border-[#333333] rounded-md px-2.5 py-1.5 text-xs text-white outline-none font-mono focus:border-[#9E9E9E]"
+                    className="w-full bg-[#121212] border border-[#333333] rounded-md px-3 py-1.5 text-xs text-[#E0E0E0] outline-none"
                   />
                 ) : (
                   <div className="flex items-center gap-2 mt-1 text-[#E0E0E0]">
@@ -828,97 +880,94 @@ export const EquipmentDetailPage: React.FC = () => {
                 {isEditing ? (
                   <input
                     type="text"
-                    value={editForm.windows_key}
-                    onChange={(e) => setEditForm({ ...editForm, windows_key: e.target.value })}
-                    placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX"
+                    value={editForm.windows_product_key}
+                    onChange={(e) => setEditForm({ ...editForm, windows_product_key: e.target.value })}
+                    placeholder="Digite nova chave para alterar..."
                     className="w-full bg-[#121212] border border-[#333333] rounded-md px-2.5 py-1.5 text-xs text-white outline-none font-mono focus:border-[#9E9E9E]"
                   />
                 ) : (
                   <div className="mt-1 flex items-center justify-between bg-[#121212] border border-[#333333] rounded-md px-3 py-2">
                     <span className="font-mono text-xs text-[#E0E0E0] truncate">
-                      {equipment.windows_key
+                      {hasWindowsKey
                         ? showWindowsKey
-                          ? equipment.windows_key
+                          ? revealedWindowsKey || '•••••••••••••••••••••••••'
                           : '•••••••••••••••••••••••••'
                         : 'Nenhuma chave registrada'}
                     </span>
-                    {equipment.windows_key && (
+                    {hasWindowsKey && (
                       <button
-                        onClick={() => setShowWindowsKey(!showWindowsKey)}
+                        onClick={handleToggleWindowsKey}
+                        disabled={loadingWindowsKey}
                         className="p-1 text-[#9E9E9E] hover:text-white transition-colors cursor-pointer"
                         title={showWindowsKey ? 'Ocultar Chave' : 'Mostrar Chave'}
                       >
-                        {showWindowsKey ? <EyeOff className="w-4 h-4 text-white" /> : <Eye className="w-4 h-4" />}
+                        {loadingWindowsKey ? (
+                          <div className="w-4 h-4 border-2 border-[#9E9E9E] border-t-white rounded-full animate-spin" />
+                        ) : showWindowsKey ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
                       </button>
                     )}
                   </div>
+                )}
+              </div>
+
+              {/* Notes */}
+              <div>
+                <span className="text-[10px] font-bold text-[#9E9E9E] uppercase tracking-wider block mb-1 font-mono">
+                  Observações Técnicas
+                </span>
+                {isEditing ? (
+                  <textarea
+                    value={editForm.notes}
+                    onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
+                    rows={2}
+                    className="w-full bg-[#121212] border border-[#333333] rounded-md px-2.5 py-1.5 text-xs text-white outline-none focus:border-[#9E9E9E] resize-none"
+                  />
+                ) : (
+                  <p className="text-xs text-[#9E9E9E] bg-[#121212] border border-[#333333] rounded-md p-2.5 whitespace-pre-wrap min-h-[44px]">
+                    {equipment.notes || 'Nenhuma observação informada.'}
+                  </p>
                 )}
               </div>
             </div>
           </section>
         </div>
 
-        {/* Section: Observações Técnicas & Detalhes (Campo Ampliado conforme solicitado) */}
-        <section className="bg-[#1E1E1E] rounded-lg border border-[#333333] p-6 flex flex-col gap-3 shadow-sm">
-          <div className="flex items-center gap-2 text-[#9E9E9E] font-semibold text-xs uppercase tracking-wider border-b border-[#333333] pb-3">
-            <FileText className="w-4 h-4 text-[#9E9E9E]" />
-            <h2>Observações Gerais &amp; Notas do Ativo</h2>
-          </div>
-
-          <div>
-            {isEditing ? (
-              <textarea
-                value={editForm.notes}
-                onChange={(e) => setEditForm({ ...editForm, notes: e.target.value })}
-                rows={5}
-                placeholder="Insira detalhes técnicos, alterações de hardware, histórico de peças ou notas relevantes sobre o equipamento..."
-                className="w-full bg-[#121212] border border-[#333333] text-[#E0E0E0] rounded-lg p-3 text-sm focus:outline-none focus:ring-1 focus:ring-[#9E9E9E] resize-y placeholder-[#9E9E9E]/50"
-              />
-            ) : (
-              <div className="bg-[#121212] border border-[#333333] rounded-lg p-4 min-h-[90px]">
-                <p className="text-sm text-[#E0E0E0] leading-relaxed whitespace-pre-wrap">
-                  {equipment.notes || 'Nenhuma observação técnica registrada para este equipamento.'}
-                </p>
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Section: Log de Atividades Unificado (Timeline de Movimentações + Manutenções) */}
-        <section className="bg-[#1E1E1E] rounded-lg border border-[#333333] p-6 flex flex-col gap-6 shadow-sm">
+        {/* Unified History Section */}
+        <section className="bg-[#1E1E1E] rounded-lg border border-[#333333] p-6 shadow-sm space-y-4">
           <div className="flex items-center justify-between border-b border-[#333333] pb-3">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 text-white font-semibold text-sm">
               <History className="w-4 h-4 text-[#9E9E9E]" />
-              <h2 className="text-sm font-semibold text-white">
-                Log de Atividades ({activityLog.length})
-              </h2>
+              <h2>Histórico de Movimentações &amp; Manutenções</h2>
             </div>
-
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => setIsMovementModalOpen(true)}
-                className="flex items-center gap-1 text-xs font-medium text-[#9E9E9E] hover:text-white transition-colors cursor-pointer px-2.5 py-1 rounded bg-[#121212] border border-[#333333]"
-              >
-                <Plus className="w-3.5 h-3.5" /> Movimentação
-              </button>
-              <button
-                onClick={() => setIsMaintenanceModalOpen(true)}
-                className="flex items-center gap-1 text-xs font-medium text-[#9E9E9E] hover:text-white transition-colors cursor-pointer px-2.5 py-1 rounded bg-[#121212] border border-[#333333]"
-              >
-                <Plus className="w-3.5 h-3.5" /> Manutenção
-              </button>
-            </div>
+            <span className="text-xs font-mono text-[#9E9E9E]">
+              Total de registros: {activities.length}
+            </span>
           </div>
 
-          {activityLog.length === 0 ? (
-            <p className="text-xs text-[#9E9E9E] py-8 text-center font-mono">
-              Nenhuma atividade de movimentação ou manutenção registrada.
-            </p>
+          {activities.length === 0 ? (
+            <div className="py-12 text-center text-[#9E9E9E] space-y-1">
+              <FileText className="w-7 h-7 mx-auto text-[#9E9E9E]/60 mb-2" />
+              <p className="text-sm font-medium text-white">Nenhum histórico registrado</p>
+              <p className="text-xs">Nenhuma atividade de movimentação ou manutenção registrada.</p>
+            </div>
           ) : (
-            <div className="flex flex-col gap-3">
-              {activityLog.map((act) => {
+            <div className="space-y-3">
+              {activities.map((act) => {
                 if (act.itemType === 'movement') {
                   const mov = act.movement;
+                  const originName =
+                    typeof mov.origin_sector === 'object' && mov.origin_sector !== null
+                      ? mov.origin_sector.name
+                      : mov.origin_location || 'Origem não informada';
+                  const destName =
+                    typeof mov.destination_sector === 'object' && mov.destination_sector !== null
+                      ? mov.destination_sector.name
+                      : mov.destination_location || 'Destino não informado';
+
                   return (
                     <article
                       key={act.id}
@@ -930,39 +979,24 @@ export const EquipmentDetailPage: React.FC = () => {
 
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center justify-between gap-2 mb-1">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-medium text-white">Movimentação</span>
-                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-400 font-mono">
-                              Transferência
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1 text-xs text-[#9E9E9E] font-mono">
-                            <Calendar className="w-3.5 h-3.5 text-[#9E9E9E]" />
-                            <span>{formatDate(mov.movement_date)}</span>
-                          </div>
+                          <span className="text-sm font-medium text-white">Movimentação de Setor</span>
+                          <span className="text-xs text-[#9E9E9E] font-mono">
+                            {formatDateTime(act.date)}
+                          </span>
                         </div>
 
-                        <div className="flex items-center gap-2 text-xs text-[#9E9E9E] mt-2 flex-wrap">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded font-medium bg-[#1E1E1E] border border-[#333333] text-[#E0E0E0]">
-                            {typeof (mov as any).origin_sector === 'object' && (mov as any).origin_sector !== null
-                              ? (mov as any).origin_sector.name
-                              : typeof mov.origin_location === 'object' && mov.origin_location !== null
-                              ? (mov.origin_location as any).name
-                              : mov.origin_location || 'Origem não informada'}
+                        <div className="flex items-center gap-2 text-xs font-semibold text-[#E0E0E0] mt-1">
+                          <span className="px-2 py-0.5 rounded bg-[#1E1E1E] border border-[#333333]">
+                            {originName}
                           </span>
                           <ArrowRight className="w-3.5 h-3.5 text-[#9E9E9E]" />
-                          <span className="inline-flex items-center px-2 py-0.5 rounded font-medium bg-[#1E1E1E] border border-[#333333] text-white font-semibold">
-                            {typeof (mov as any).destination_sector === 'object' && (mov as any).destination_sector !== null
-                              ? (mov as any).destination_sector.name
-                              : typeof mov.destination_location === 'object' && mov.destination_location !== null
-                              ? (mov.destination_location as any).name
-                              : mov.destination_location || 'Destino não informado'}
+                          <span className="px-2 py-0.5 rounded bg-white text-[#121212]">
+                            {destName}
                           </span>
                         </div>
 
                         {mov.notes && (
-                          <p className="text-xs text-[#9E9E9E] mt-2.5 bg-[#1E1E1E]/60 p-2.5 rounded border border-[#333333]">
+                          <p className="text-xs text-[#9E9E9E] mt-2 bg-[#1E1E1E]/60 p-2.5 rounded border border-[#333333]">
                             {mov.notes}
                           </p>
                         )}
@@ -975,9 +1009,10 @@ export const EquipmentDetailPage: React.FC = () => {
                 const maint = act.maintenance;
                 const maintTypeName =
                   typeof maint.maintenance_type === 'object' && maint.maintenance_type !== null
-                    ? (maint.maintenance_type as any).name
-                    : maint.maintenance_type || 'Intervenção';
+                    ? maint.maintenance_type.name
+                    : maint.maintenance_type || 'Manutenção';
                 const maintDate = (maint as any).started_at || maint.maintenance_date || maint.created_at;
+                const isOpenMaintenance = !maint.completed_at;
 
                 return (
                   <article
@@ -995,6 +1030,15 @@ export const EquipmentDetailPage: React.FC = () => {
                           <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/10 text-amber-400 font-mono">
                             {maintTypeName}
                           </span>
+                          {isOpenMaintenance ? (
+                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-yellow-500/20 text-yellow-300 font-medium">
+                              Em andamento
+                            </span>
+                          ) : (
+                            <span className="text-[10px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-400 font-medium flex items-center gap-1">
+                              <CheckCircle2 className="w-3 h-3" /> Concluída em {formatDate(maint.completed_at)}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-3">
@@ -1003,21 +1047,24 @@ export const EquipmentDetailPage: React.FC = () => {
                             <span>{formatDate(maintDate)}</span>
                           </div>
 
-                          {/* Action Buttons: Edit / Delete */}
+                          {/* Action Buttons: Complete / Edit */}
                           <div className="flex items-center gap-1">
+                            {isOpenMaintenance && (
+                              <button
+                                onClick={() => handleOpenCompleteModal(maint)}
+                                className="flex items-center gap-1 px-2 py-0.5 text-xs bg-emerald-600 hover:bg-emerald-500 text-white rounded transition-colors cursor-pointer"
+                                title="Concluir manutenção"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>Concluir</span>
+                              </button>
+                            )}
                             <button
                               onClick={() => setEditingMaintenance(maint)}
                               className="p-1 text-[#9E9E9E] hover:text-white transition-colors cursor-pointer"
                               title="Editar manutenção"
                             >
                               <Edit className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteMaintenance(maint.id)}
-                              className="p-1 text-[#9E9E9E] hover:text-red-400 transition-colors cursor-pointer"
-                              title="Excluir manutenção"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
                         </div>
@@ -1041,22 +1088,18 @@ export const EquipmentDetailPage: React.FC = () => {
         </section>
       </main>
 
-      {/* Modais */}
+      {/* Modal Movimentar */}
       <MovementModal
         isOpen={isMovementModalOpen}
         equipmentId={equipment.id}
-        currentLocation={
-          typeof (equipment as any).sector === 'object' && (equipment as any).sector !== null
-            ? (equipment as any).sector.name
-            : typeof equipment.location === 'object' && equipment.location !== null
-            ? (equipment.location as any).name
-            : equipment.location || (equipment as any).sector || 'Não definido'
-        }
+        currentLocation={currentSectorName}
         locations={locations}
         onClose={() => setIsMovementModalOpen(false)}
         onSuccess={() => fetchEquipmentDetail(equipment.id)}
+        onLocationCreated={(newLoc) => setLocations((prev) => [...prev, newLoc])}
       />
 
+      {/* Modal Registrar Manutenção */}
       <MaintenanceModal
         isOpen={isMaintenanceModalOpen}
         equipmentId={equipment.id}
@@ -1064,6 +1107,7 @@ export const EquipmentDetailPage: React.FC = () => {
         onSuccess={() => fetchEquipmentDetail(equipment.id)}
       />
 
+      {/* Modal Editar Manutenção */}
       <EditMaintenanceModal
         isOpen={Boolean(editingMaintenance)}
         equipmentId={equipment.id}
@@ -1071,6 +1115,79 @@ export const EquipmentDetailPage: React.FC = () => {
         onClose={() => setEditingMaintenance(null)}
         onSuccess={() => fetchEquipmentDetail(equipment.id)}
       />
+
+      {/* Modal Concluir Manutenção (Bug #4) */}
+      {completingMaintenance && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm animate-fade-in-overlay">
+          <div className="bg-zinc-950 border border-zinc-800 rounded-2xl shadow-dropdown w-full max-w-md overflow-hidden animate-fade-in">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-zinc-800 bg-zinc-900/60">
+              <div className="flex items-center gap-2">
+                <div className="p-1.5 bg-zinc-900 border border-zinc-800 text-zinc-300 rounded-lg">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                </div>
+                <h2 className="text-xs font-bold text-zinc-100 tracking-tight uppercase">Concluir Manutenção</h2>
+              </div>
+              <button
+                onClick={() => setCompletingMaintenance(null)}
+                className="p-1 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmCompleteMaintenance} className="p-5 space-y-4">
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-300 mb-1">
+                  Nova Situação do Equipamento *
+                </label>
+                <select
+                  value={completeStatusId}
+                  onChange={(e) => setCompleteStatusId(Number(e.target.value))}
+                  required
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none"
+                >
+                  <option value="" disabled>Selecione a situação pós-manutenção...</option>
+                  {statuses.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-medium text-zinc-300 mb-1">
+                  Notas de Conclusão / Observações
+                </label>
+                <textarea
+                  value={completeNotes}
+                  onChange={(e) => setCompleteNotes(e.target.value)}
+                  placeholder="Ex: Equipamento reparado e testado com sucesso."
+                  rows={3}
+                  className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none resize-none placeholder:text-zinc-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => setCompletingMaintenance(null)}
+                  className="px-3.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 rounded-xl text-xs font-medium transition-all cursor-pointer"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={submittingComplete || !completeStatusId}
+                  className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-semibold transition-all shadow-sm disabled:opacity-50 cursor-pointer flex items-center gap-1.5"
+                >
+                  {submittingComplete ? 'Concluindo...' : 'Confirmar Conclusão'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
