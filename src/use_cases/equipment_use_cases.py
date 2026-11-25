@@ -3,6 +3,7 @@
 import math
 from datetime import datetime, timezone, timedelta
 from typing import Type
+from cryptography.fernet import InvalidToken
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
@@ -12,6 +13,7 @@ from src.core.security import (
     mask_windows_product_key,
 )
 from src.domain.models import (
+    User,
     Equipment,
     EquipmentType,
     Sector,
@@ -287,6 +289,7 @@ class ListEquipmentsUseCase:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
@@ -300,6 +303,7 @@ class ListEquipmentsUseCase:
             status_ids=status_ids,
             patrimony_number=patrimony_number,
             serial_number=serial_number,
+            model=model,
             search=search,
             sort_by=sort_by,
             sort_dir=sort_dir,
@@ -309,6 +313,11 @@ class ListEquipmentsUseCase:
 
         response_items = []
         for eq in items:
+            last_maint_at = (
+                max((m.started_at for m in eq.maintenances), default=None)
+                if eq.maintenances
+                else None
+            )
             item_dto = EquipmentListItemResponse(
                 id=eq.id,
                 patrimony_number=eq.patrimony_number,
@@ -328,6 +337,7 @@ class ListEquipmentsUseCase:
                 printer_identifier=eq.printer_identifier,
                 windows_product_key=mask_windows_product_key(eq.windows_product_key_encrypted),
                 notes=eq.notes,
+                last_maintenance_at=last_maint_at,
                 created_at=eq.created_at,
                 updated_at=eq.updated_at,
                 deleted_at=eq.deleted_at,
@@ -394,6 +404,12 @@ class GetEquipmentDetailUseCase:
             for m in equipment.maintenances
         ]
 
+        last_maint_at = (
+            max((m.started_at for m in equipment.maintenances), default=None)
+            if equipment.maintenances
+            else None
+        )
+
         return EquipmentResponse(
             id=equipment.id,
             patrimony_number=equipment.patrimony_number,
@@ -413,6 +429,8 @@ class GetEquipmentDetailUseCase:
             printer_identifier=equipment.printer_identifier,
             windows_product_key=mask_windows_product_key(equipment.windows_product_key_encrypted),
             notes=equipment.notes,
+            last_maintenance_at=last_maint_at,
+            version_id=equipment.version_id,
             created_at=equipment.created_at,
             updated_at=equipment.updated_at,
             deleted_at=equipment.deleted_at,
@@ -441,9 +459,19 @@ class UpdateEquipmentUseCase:
         if not equipment:
             raise KeyError(f"Equipamento com ID {equipment_id} não foi encontrado.")
 
+        # Validação de concorrência com lock otimista (version_id)
+        if data.version_id is not None and data.version_id != equipment.version_id:
+            raise ConflictError(
+                f"Conflito de versão (lock otimista): o equipamento foi modificado por outro usuário. "
+                f"Versão informada: {data.version_id}, versão atual: {equipment.version_id}."
+            )
+
+        fields_set = data.model_fields_set
+
         # Validações de catálogos se alterados
         if (
-            data.equipment_type_id is not None
+            "equipment_type_id" in fields_set
+            and data.equipment_type_id is not None
             and data.equipment_type_id != equipment.equipment_type_id
         ):
             c = self.cat_repo.get_by_id(EquipmentType, data.equipment_type_id)
@@ -453,24 +481,54 @@ class UpdateEquipmentUseCase:
                 )
             equipment.equipment_type_id = data.equipment_type_id
 
-        if data.sector_id is not None and data.sector_id != equipment.sector_id:
+        if (
+            "sector_id" in fields_set
+            and data.sector_id is not None
+            and data.sector_id != equipment.sector_id
+        ):
             c = self.cat_repo.get_by_id(Sector, data.sector_id)
             if not c or c.deleted_at is not None:
                 raise ValueError(f"Setor ID {data.sector_id} inválido ou inativo.")
             origin_sector_id = equipment.sector_id
             equipment.sector_id = data.sector_id
+
+            # Validação do usuário responsável pela auditoria
+            if performed_by_user_id is not None:
+                u = self.db.query(User).filter(User.id == performed_by_user_id, User.deleted_at.is_(None)).first()
+                if not u:
+                    raise ValueError(f"Usuário ID {performed_by_user_id} não encontrado ou está inativo.")
+                user_id_to_use = performed_by_user_id
+            else:
+                fallback_user = self.db.query(User).filter(User.deleted_at.is_(None)).order_by(User.id.asc()).first()
+                if not fallback_user:
+                    raise ValueError("Não há usuário ativo no sistema para auditar a movimentação.")
+                user_id_to_use = fallback_user.id
+
             # ISSUE-003: Auditoria automática de alteração de setor via EquipmentMovement
             movement = EquipmentMovement(
                 equipment_id=equipment.id,
                 origin_sector_id=origin_sector_id,
                 destination_sector_id=data.sector_id,
                 movement_date=datetime.now(timezone.utc),
-                performed_by_user_id=performed_by_user_id or 1,
+                performed_by_user_id=user_id_to_use,
                 notes="Movimentação auditada gerada automaticamente pela alteração cadastral de setor.",
             )
             self.db.add(movement)
+            self.db.flush()
+            MovementsUseCase(self.db, eq_repo=self.eq_repo, cat_repo=self.cat_repo)._recalculate_chain(equipment.id)
 
-        if data.status_id is not None and data.status_id != equipment.status_id:
+        if (
+            "status_id" in fields_set
+            and data.status_id is not None
+            and data.status_id != equipment.status_id
+        ):
+            # Máquina de estados: bloqueia troca manual se houver manutenção aberta
+            open_maint = EquipmentMaintenanceRepository(self.db).get_open_maintenance(equipment.id)
+            if open_maint:
+                raise ConflictError(
+                    f"Não é possível alterar a situação do equipamento manualmente enquanto houver uma manutenção em andamento (ID {open_maint.id}). Conclua a manutenção pelo fluxo de conclusão."
+                )
+
             c = self.cat_repo.get_by_id(EquipmentStatus, data.status_id)
             if not c or c.deleted_at is not None:
                 raise ValueError(f"Situação patrimonial ID {data.status_id} inválida ou inativa.")
@@ -478,16 +536,20 @@ class UpdateEquipmentUseCase:
 
         # Validações de unicidade permanente
         if (
-            data.patrimony_number is not None
-            and data.patrimony_number.strip().lower() != equipment.patrimony_number.lower()
+            "patrimony_number" in fields_set
+            and data.patrimony_number is not None
         ):
-            if self.eq_repo.get_by_patrimony_number(data.patrimony_number, exclude_id=equipment_id):
-                raise ValueError(
-                    f"Número de patrimônio '{data.patrimony_number}' já está cadastrado no sistema."
-                )
-            equipment.patrimony_number = data.patrimony_number.strip()
+            clean_pat = data.patrimony_number.strip()
+            if not clean_pat:
+                raise ValueError("Número de patrimônio não pode ser vazio.")
+            if clean_pat.lower() != equipment.patrimony_number.lower():
+                if self.eq_repo.get_by_patrimony_number(clean_pat, exclude_id=equipment_id):
+                    raise ValueError(
+                        f"Número de patrimônio '{clean_pat}' já está cadastrado no sistema."
+                    )
+                equipment.patrimony_number = clean_pat
 
-        if data.serial_number is not None:
+        if "serial_number" in fields_set:
             clean_serial = data.serial_number.strip() if data.serial_number else None
             old_serial = equipment.serial_number.lower() if equipment.serial_number else None
             new_serial = clean_serial.lower() if clean_serial else None
@@ -501,7 +563,7 @@ class UpdateEquipmentUseCase:
                 equipment.serial_number = clean_serial
 
         # Validações de unicidade ativa
-        if data.hostname is not None:
+        if "hostname" in fields_set:
             clean_host = data.hostname.strip() if data.hostname else None
             old_host = equipment.hostname.lower() if equipment.hostname else None
             new_host = clean_host.lower() if clean_host else None
@@ -514,25 +576,27 @@ class UpdateEquipmentUseCase:
                     )
                 equipment.hostname = clean_host
 
-        if data.ip_address is not None:
+        if "ip_address" in fields_set:
             clean_ip = data.ip_address.strip() if data.ip_address else None
-            if clean_ip != (str(equipment.ip_address) if equipment.ip_address else None):
+            old_ip = str(equipment.ip_address) if equipment.ip_address else None
+            if clean_ip != old_ip:
                 if clean_ip and self.eq_repo.get_active_by_ip(clean_ip, exclude_id=equipment_id):
                     raise ValueError(
                         f"Endereço IP '{clean_ip}' já está em uso por outro equipamento ativo."
                     )
                 equipment.ip_address = clean_ip
 
-        if data.mac_address is not None:
+        if "mac_address" in fields_set:
             clean_mac = data.mac_address.strip() if data.mac_address else None
-            if clean_mac != (str(equipment.mac_address) if equipment.mac_address else None):
+            old_mac = str(equipment.mac_address) if equipment.mac_address else None
+            if clean_mac != old_mac:
                 if clean_mac and self.eq_repo.get_active_by_mac(clean_mac, exclude_id=equipment_id):
                     raise ValueError(
                         f"Endereço MAC '{clean_mac}' já está em uso por outro equipamento ativo."
                     )
                 equipment.mac_address = clean_mac
 
-        if data.printer_identifier is not None:
+        if "printer_identifier" in fields_set:
             clean_prn = data.printer_identifier.strip() if data.printer_identifier else None
             old_prn = equipment.printer_identifier.lower() if equipment.printer_identifier else None
             new_prn = clean_prn.lower() if clean_prn else None
@@ -545,19 +609,22 @@ class UpdateEquipmentUseCase:
                     )
                 equipment.printer_identifier = clean_prn
 
-        if data.description is not None:
+        if "description" in fields_set:
             equipment.description = data.description
-        if data.brand is not None:
+        if "brand" in fields_set:
             equipment.brand = data.brand
-        if data.model is not None:
+        if "model" in fields_set:
             equipment.model = data.model
-        if data.notes is not None:
+        if "notes" in fields_set:
             equipment.notes = data.notes
 
-        if data.windows_product_key is not None:
-            equipment.windows_product_key_encrypted = encrypt_windows_product_key(
-                data.windows_product_key
-            )
+        if "windows_product_key" in fields_set:
+            if data.windows_product_key is None or not str(data.windows_product_key).strip():
+                equipment.windows_product_key_encrypted = None
+            else:
+                equipment.windows_product_key_encrypted = encrypt_windows_product_key(
+                    data.windows_product_key
+                )
 
         try:
             self.db.commit()
@@ -635,7 +702,12 @@ class GetDecryptedWindowsKeyUseCase:
         equipment = self.eq_repo.get_by_id(equipment_id, include_deleted=True)
         if not equipment:
             raise KeyError(f"Equipamento com ID {equipment_id} não foi encontrado.")
-        decrypted = decrypt_windows_product_key(equipment.windows_product_key_encrypted)
+        try:
+            decrypted = decrypt_windows_product_key(equipment.windows_product_key_encrypted)
+        except InvalidToken as e:
+            raise ValueError(
+                "Não foi possível decriptografar a chave do Windows. Os dados criptografados estão corrompidos ou a chave do sistema foi alterada."
+            ) from e
         return EquipmentSecretKeyResponse(equipment_id=equipment_id, windows_product_key=decrypted)
 
 
@@ -692,8 +764,8 @@ class MovementsUseCase:
         performed_by_user_id: int,
     ) -> EquipmentMovement:
         equipment = self.eq_repo.get_by_id(equipment_id)
-        if not equipment:
-            raise KeyError(f"Equipamento com ID {equipment_id} não foi encontrado.")
+        if not equipment or equipment.deleted_at is not None:
+            raise KeyError(f"Equipamento com ID {equipment_id} não foi encontrado ou está inativo.")
 
         if data.origin_sector_id == data.destination_sector_id:
             raise ValueError("O setor de origem deve ser diferente do setor de destino.")
@@ -706,13 +778,13 @@ class MovementsUseCase:
         if mov_date > max_future:
             raise ValueError("Data da movimentação não pode ser futura.")
 
-        # Valida se os setores existem
+        # Valida se os setores existem e estão ativos
         origin = self.cat_repo.get_by_id(Sector, data.origin_sector_id)
-        if not origin:
-            raise ValueError(f"Setor de origem ID {data.origin_sector_id} não encontrado.")
+        if not origin or origin.deleted_at is not None:
+            raise ValueError(f"Setor de origem ID {data.origin_sector_id} não encontrado ou está inativo.")
         dest = self.cat_repo.get_by_id(Sector, data.destination_sector_id)
-        if not dest:
-            raise ValueError(f"Setor de destino ID {data.destination_sector_id} não encontrado.")
+        if not dest or dest.deleted_at is not None:
+            raise ValueError(f"Setor de destino ID {data.destination_sector_id} não encontrado ou está inativo.")
 
         movement = EquipmentMovement(
             equipment_id=equipment_id,
@@ -731,6 +803,9 @@ class MovementsUseCase:
             self.db.commit()
             self.db.refresh(movement)
             return movement
+        except IntegrityError as e:
+            self.db.rollback()
+            raise ValueError("Erro de integridade referencial ao registrar movimentação.") from e
         except Exception:
             self.db.rollback()
             raise
@@ -741,21 +816,33 @@ class MovementsUseCase:
         movement_id: int,
         data: EquipmentMovementUpdate,
     ) -> EquipmentMovement:
+        equipment = self.eq_repo.get_by_id(equipment_id)
+        if not equipment or equipment.deleted_at is not None:
+            raise KeyError(f"Equipamento com ID {equipment_id} não foi encontrado ou está inativo.")
+
         movement = self.mov_repo.get_by_id(movement_id)
         if not movement or movement.equipment_id != equipment_id:
             raise KeyError(
                 f"Movimentação ID {movement_id} não encontrada para o equipamento ID {equipment_id}."
             )
 
-        old_origin = movement.origin_sector_id
-        old_dest = movement.destination_sector_id
-        old_date = movement.movement_date
-        old_notes = movement.notes
+        # Valida setores e datas antes de qualquer mutação no objeto
+        target_origin_id = data.origin_sector_id if data.origin_sector_id is not None else movement.origin_sector_id
+        target_dest_id = data.destination_sector_id if data.destination_sector_id is not None else movement.destination_sector_id
 
         if data.origin_sector_id is not None:
-            movement.origin_sector_id = data.origin_sector_id
+            origin = self.cat_repo.get_by_id(Sector, data.origin_sector_id)
+            if not origin or origin.deleted_at is not None:
+                raise ValueError(f"Setor de origem ID {data.origin_sector_id} não encontrado ou está inativo.")
+
         if data.destination_sector_id is not None:
-            movement.destination_sector_id = data.destination_sector_id
+            dest = self.cat_repo.get_by_id(Sector, data.destination_sector_id)
+            if not dest or dest.deleted_at is not None:
+                raise ValueError(f"Setor de destino ID {data.destination_sector_id} não encontrado ou está inativo.")
+
+        if target_origin_id == target_dest_id:
+            raise ValueError("O setor de origem deve ser diferente do setor de destino.")
+
         if data.movement_date is not None:
             mov_date = data.movement_date
             if mov_date.tzinfo is None:
@@ -764,15 +851,13 @@ class MovementsUseCase:
             if mov_date > max_future:
                 raise ValueError("Data da movimentação não pode ser futura.")
             movement.movement_date = mov_date
-        if data.notes is not None:
-            movement.notes = data.notes
 
-        if movement.origin_sector_id == movement.destination_sector_id:
-            movement.origin_sector_id = old_origin
-            movement.destination_sector_id = old_dest
-            movement.movement_date = old_date
-            movement.notes = old_notes
-            raise ValueError("O setor de origem deve ser diferente do setor de destino.")
+        if data.origin_sector_id is not None:
+            movement.origin_sector_id = data.origin_sector_id
+        if data.destination_sector_id is not None:
+            movement.destination_sector_id = data.destination_sector_id
+        if "notes" in data.model_fields_set:
+            movement.notes = data.notes
 
         try:
             self.db.flush()
@@ -780,11 +865,10 @@ class MovementsUseCase:
             self.db.commit()
             self.db.refresh(movement)
             return movement
+        except IntegrityError as e:
+            self.db.rollback()
+            raise ValueError("Erro de integridade referencial ao atualizar movimentação.") from e
         except Exception:
-            movement.origin_sector_id = old_origin
-            movement.destination_sector_id = old_dest
-            movement.movement_date = old_date
-            movement.notes = old_notes
             self.db.rollback()
             raise
 
@@ -831,6 +915,9 @@ class MaintenancesUseCase:
             # Cria se não existir (para resiliência)
             in_maint_status = EquipmentStatus(name="Em manutenção")
             self.cat_repo.create(in_maint_status)
+            self.db.flush()
+        elif in_maint_status.deleted_at is not None:
+            in_maint_status.deleted_at = None
             self.db.flush()
 
         started_at = data.started_at or datetime.now(timezone.utc)
@@ -920,10 +1007,19 @@ class MaintenancesUseCase:
         maintenance_id: int,
         data: EquipmentMaintenanceUpdate,
     ) -> EquipmentMaintenance:
+        equipment = self.eq_repo.get_by_id(equipment_id)
+        if not equipment or equipment.deleted_at is not None:
+            raise KeyError(f"Equipamento com ID {equipment_id} não foi encontrado ou está inativo.")
+
         maintenance = self.maint_repo.get_by_id(maintenance_id)
         if not maintenance or maintenance.equipment_id != equipment_id:
             raise KeyError(
                 f"Manutenção ID {maintenance_id} não foi encontrada para este equipamento."
+            )
+
+        if maintenance.completed_at is None and data.completed_at is not None:
+            raise ValueError(
+                "A conclusão da manutenção deve ser realizada pelo endpoint de conclusão (/complete)."
             )
 
         if data.maintenance_type_id is not None:
@@ -949,9 +1045,9 @@ class MaintenancesUseCase:
             maintenance.started_at = new_start
         if data.completed_at is not None:
             maintenance.completed_at = new_complete
-        if data.description is not None:
+        if "description" in data.model_fields_set:
             maintenance.description = data.description
-        if data.notes is not None:
+        if "notes" in data.model_fields_set:
             maintenance.notes = data.notes
 
         try:
@@ -1002,6 +1098,7 @@ class ExportEquipmentsUseCase:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
@@ -1012,6 +1109,7 @@ class ExportEquipmentsUseCase:
             status_ids=status_ids,
             patrimony_number=patrimony_number,
             serial_number=serial_number,
+            model=model,
             search=search,
             sort_by=sort_by,
             sort_dir=sort_dir,

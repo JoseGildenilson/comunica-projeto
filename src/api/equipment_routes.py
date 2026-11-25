@@ -61,6 +61,7 @@ def list_equipments(
         default=None, description="Filtro por número de patrimônio"
     ),
     serial_number: List[str] | None = Query(default=None, description="Filtro por número de série"),
+    model: List[str] | None = Query(default=None, description="Filtro por modelo comercial"),
     search: str | None = Query(default=None, description="Busca textual global"),
     sort_by: str = Query(default="created_at", description="Campo para ordenação"),
     sort_dir: str = Query(default="desc", description="Direção da ordenação: asc/desc"),
@@ -72,19 +73,23 @@ def list_equipments(
 ):
     """Lista equipamentos cadastrados com paginação, ordenação e múltiplos filtros combinados (Role: Técnico)."""
     use_case = ListEquipmentsUseCase(db)
-    return use_case.execute(
-        page=page,
-        limit=limit,
-        equipment_type_ids=type,
-        sector_ids=sector,
-        status_ids=status_id,
-        patrimony_number=patrimony_number,
-        serial_number=serial_number,
-        search=search,
-        sort_by=sort_by,
-        sort_dir=sort_dir,
-        include_deleted=include_deleted,
-    )
+    try:
+        return use_case.execute(
+            page=page,
+            limit=limit,
+            equipment_type_ids=type,
+            sector_ids=sector,
+            status_ids=status_id,
+            patrimony_number=patrimony_number,
+            serial_number=serial_number,
+            model=model,
+            search=search,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            include_deleted=include_deleted,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("", response_model=EquipmentResponse, status_code=status.HTTP_201_CREATED)
@@ -134,6 +139,7 @@ def export_equipments(
         default=None, description="Filtro por número de patrimônio"
     ),
     serial_number: List[str] | None = Query(default=None, description="Filtro por número de série"),
+    model: List[str] | None = Query(default=None, description="Filtro por modelo comercial"),
     search: str | None = Query(default=None, description="Busca textual global"),
     sort_by: str = Query(default="created_at", description="Campo para ordenação"),
     sort_dir: str = Query(default="desc", description="Direção da ordenação: asc/desc"),
@@ -142,16 +148,20 @@ def export_equipments(
 ):
     """Exporta equipamentos cadastrados em planilha Excel .xlsx (Role: Técnico)."""
     use_case = ExportEquipmentsUseCase(db)
-    file_bytes, filename = use_case.execute(
-        equipment_type_ids=type,
-        sector_ids=sector,
-        status_ids=status_id,
-        patrimony_number=patrimony_number,
-        serial_number=serial_number,
-        search=search,
-        sort_by=sort_by,
-        sort_dir=sort_dir,
-    )
+    try:
+        file_bytes, filename = use_case.execute(
+            equipment_type_ids=type,
+            sector_ids=sector,
+            status_ids=status_id,
+            patrimony_number=patrimony_number,
+            serial_number=serial_number,
+            model=model,
+            search=search,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return Response(
         content=file_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -239,44 +249,97 @@ def create_tag(
 def update_tag(
     id: int,
     data: TagUpdate,
+    category: str | None = Query(
+        default=None,
+        description="Categoria da tag para desambiguação: tipo, localizacao, situacao, tipo_manutencao",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_tecnico_role),
 ):
     """Atualiza o nome de uma tag no catálogo correspondente (Role: Técnico)."""
     use_case = ManageCatalogsUseCase(db)
-    for cat_name, model in CATEGORY_MODEL_MAP.items():
+    if category is not None:
+        cat_clean = category.lower()
+        model = CATEGORY_MODEL_MAP.get(cat_clean)
+        if not model:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Categoria '{category}' inválida. Use 'tipo', 'localizacao', 'situacao' ou 'tipo_manutencao'.",
+            )
         item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
-        if item:
-            try:
-                updated = use_case.update_item(model, id, CatalogItemUpdate(name=data.name))
-                return TagResponse(
-                    id=updated.id,
-                    category=cat_name,
-                    name=updated.name,
-                    created_at=updated.created_at,
-                )
-            except ValueError as e:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+        if not item:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+        cat_name = cat_clean
+    else:
+        matches = []
+        for c_name, m in CATEGORY_MODEL_MAP.items():
+            it = db.query(m).filter(m.id == id, m.deleted_at.is_(None)).first()
+            if it:
+                matches.append((c_name, m, it))
+        if len(matches) == 0:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Parâmetro 'category' é obrigatório para desambiguar a tag entre múltiplas categorias.",
+            )
+        cat_name, model, item = matches[0]
+
+    try:
+        updated = use_case.update_item(model, id, CatalogItemUpdate(name=data.name))
+        return TagResponse(
+            id=updated.id,
+            category=cat_name,
+            name=updated.name,
+            created_at=updated.created_at,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.delete("/tags/{id}", response_model=MessageResponse)
 def delete_tag(
     id: int,
+    category: str | None = Query(
+        default=None,
+        description="Categoria da tag para desambiguação: tipo, localizacao, situacao, tipo_manutencao",
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_tecnico_role),
 ):
     """Exclui logicamente uma tag no catálogo correspondente (Role: Técnico)."""
     use_case = ManageCatalogsUseCase(db)
-    for cat_name, model in CATEGORY_MODEL_MAP.items():
+    if category is not None:
+        cat_clean = category.lower()
+        model = CATEGORY_MODEL_MAP.get(cat_clean)
+        if not model:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Categoria '{category}' inválida. Use 'tipo', 'localizacao', 'situacao' ou 'tipo_manutencao'.",
+            )
         item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
-        if item:
-            try:
-                use_case.delete_item(model, id)
-                return MessageResponse(message="Tag excluída com sucesso.")
-            except ValueError as e:
-                raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+        if not item:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+    else:
+        matches = []
+        for c_name, m in CATEGORY_MODEL_MAP.items():
+            it = db.query(m).filter(m.id == id, m.deleted_at.is_(None)).first()
+            if it:
+                matches.append((c_name, m, it))
+        if len(matches) == 0:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+        if len(matches) > 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Parâmetro 'category' é obrigatório para desambiguar a tag entre múltiplas categorias.",
+            )
+        cat_name, model, item = matches[0]
+
+    try:
+        use_case.delete_item(model, id)
+        return MessageResponse(message="Tag excluída com sucesso.")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.get("/{id}", response_model=EquipmentResponse)
@@ -359,6 +422,8 @@ def get_windows_key(
         return use_case.execute(id)
     except KeyError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
 
 # --- Movimentações ---

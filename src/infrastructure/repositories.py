@@ -113,10 +113,11 @@ class DashboardRepository:
         )
         by_sector = dict(self.db.execute(sector_stmt).all())
 
-        # Contagens rápidas
-        equipments_in_maintenance = by_status.get("Em manutenção", 0)
-        equipments_in_use = by_status.get("Em uso", 0)
-        equipments_idle = by_status.get("Ocioso", 0)
+        # Contagens rápidas (case-insensitive)
+        by_status_lower = {k.strip().lower(): v for k, v in by_status.items() if k}
+        equipments_in_maintenance = by_status_lower.get("em manutenção", 0)
+        equipments_in_use = by_status_lower.get("em uso", 0)
+        equipments_idle = by_status_lower.get("ocioso", 0)
 
         return {
             "equipments_total": equipments_total,
@@ -207,11 +208,54 @@ class LoginAttemptRepository:
         return attempt
 
 
+def escape_like(val: str) -> str:
+    """Escapa caracteres curinga SQL (%, _, \\) para uso seguro em cláusulas LIKE/ILIKE."""
+    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class EquipmentRepository:
     """Repositório de persistência e consulta da entidade Equipment."""
 
+    ALLOWED_SORT_FIELDS = {
+        "created_at",
+        "patrimony_number",
+        "serial_number",
+        "model",
+        "brand",
+        "hostname",
+        "equipment_type",
+        "sector",
+        "last_maintenance_at",
+    }
+
     def __init__(self, db: Session):
         self.db = db
+
+    def _apply_sorting(self, query, sort_by: str, sort_dir: str):
+        """Aplica ordenação através de allowlist explícita prevenindo HTTP 500 e injeção."""
+        if sort_by not in self.ALLOWED_SORT_FIELDS:
+            raise ValueError(
+                f"Campo de ordenação '{sort_by}' inválido. Campos permitidos: {', '.join(sorted(self.ALLOWED_SORT_FIELDS))}."
+            )
+
+        is_asc = sort_dir.lower() == "asc"
+        if sort_by == "equipment_type":
+            query = query.outerjoin(EquipmentType, Equipment.equipment_type_id == EquipmentType.id)
+            col = EquipmentType.name
+        elif sort_by == "sector":
+            query = query.outerjoin(Sector, Equipment.sector_id == Sector.id)
+            col = Sector.name
+        elif sort_by == "last_maintenance_at":
+            col = (
+                select(func.max(EquipmentMaintenance.started_at))
+                .where(EquipmentMaintenance.equipment_id == Equipment.id)
+                .scalar_subquery()
+            )
+        else:
+            col = getattr(Equipment, sort_by)
+
+        order_expr = asc(col) if is_asc else desc(col)
+        return query.order_by(order_expr)
 
     def get_by_id(self, equipment_id: int, include_deleted: bool = False) -> Equipment | None:
         """Busca equipamento por ID com relacionamentos carregados."""
@@ -365,6 +409,7 @@ class EquipmentRepository:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         include_deleted: bool = False,
     ):
@@ -372,6 +417,7 @@ class EquipmentRepository:
             selectinload(Equipment.equipment_type),
             selectinload(Equipment.sector),
             selectinload(Equipment.status),
+            selectinload(Equipment.maintenances),
         )
 
         if not include_deleted:
@@ -406,25 +452,33 @@ class EquipmentRepository:
         patrimonies = normalize_str_list(patrimony_number)
         if patrimonies:
             query = query.where(
-                or_(*[Equipment.patrimony_number.ilike(f"%{p}%") for p in patrimonies])
+                or_(*[Equipment.patrimony_number.ilike(f"%{escape_like(p)}%", escape="\\") for p in patrimonies])
             )
 
         serials = normalize_str_list(serial_number)
         if serials:
-            query = query.where(or_(*[Equipment.serial_number.ilike(f"%{s}%") for s in serials]))
+            query = query.where(
+                or_(*[Equipment.serial_number.ilike(f"%{escape_like(s)}%", escape="\\") for s in serials])
+            )
+
+        models = normalize_str_list(model)
+        if models:
+            query = query.where(
+                or_(*[Equipment.model.ilike(f"%{escape_like(m)}%", escape="\\") for m in models])
+            )
 
         if search and search.strip():
-            pat = f"%{search.strip()}%"
+            pat = f"%{escape_like(search.strip())}%"
             query = query.where(
                 or_(
-                    Equipment.description.ilike(pat),
-                    Equipment.brand.ilike(pat),
-                    Equipment.model.ilike(pat),
-                    Equipment.patrimony_number.ilike(pat),
-                    Equipment.serial_number.ilike(pat),
-                    Equipment.hostname.ilike(pat),
-                    Equipment.printer_identifier.ilike(pat),
-                    Equipment.notes.ilike(pat),
+                    Equipment.description.ilike(pat, escape="\\"),
+                    Equipment.brand.ilike(pat, escape="\\"),
+                    Equipment.model.ilike(pat, escape="\\"),
+                    Equipment.patrimony_number.ilike(pat, escape="\\"),
+                    Equipment.serial_number.ilike(pat, escape="\\"),
+                    Equipment.hostname.ilike(pat, escape="\\"),
+                    Equipment.printer_identifier.ilike(pat, escape="\\"),
+                    Equipment.notes.ilike(pat, escape="\\"),
                 )
             )
 
@@ -439,6 +493,7 @@ class EquipmentRepository:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
@@ -451,6 +506,7 @@ class EquipmentRepository:
             status_ids=status_ids,
             patrimony_number=patrimony_number,
             serial_number=serial_number,
+            model=model,
             search=search,
             include_deleted=include_deleted,
         )
@@ -458,11 +514,7 @@ class EquipmentRepository:
         count_stmt = select(func.count()).select_from(query.subquery())
         total = self.db.execute(count_stmt).scalar() or 0
 
-        sort_column = getattr(Equipment, sort_by, Equipment.created_at)
-        if sort_dir.lower() == "asc":
-            query = query.order_by(asc(sort_column))
-        else:
-            query = query.order_by(desc(sort_column))
+        query = self._apply_sorting(query, sort_by=sort_by, sort_dir=sort_dir)
 
         offset = (page - 1) * limit
         query = query.offset(offset).limit(limit)
@@ -477,6 +529,7 @@ class EquipmentRepository:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
@@ -489,6 +542,7 @@ class EquipmentRepository:
             status_ids=status_ids,
             patrimony_number=patrimony_number,
             serial_number=serial_number,
+            model=model,
             search=search,
             include_deleted=include_deleted,
         ).options(
@@ -498,11 +552,7 @@ class EquipmentRepository:
             selectinload(Equipment.movements),
         )
 
-        sort_column = getattr(Equipment, sort_by, Equipment.created_at)
-        if sort_dir.lower() == "asc":
-            query = query.order_by(asc(sort_column))
-        else:
-            query = query.order_by(desc(sort_column))
+        query = self._apply_sorting(query, sort_by=sort_by, sort_dir=sort_dir)
 
         return list(self.db.execute(query).scalars().all())
 
@@ -532,12 +582,13 @@ class EquipmentRepository:
         if column is None:
             return []
 
+        escaped_prefix = escape_like(prefix)
         stmt = (
             select(column)
             .where(
                 Equipment.deleted_at.is_(None),
                 column.is_not(None),
-                column.ilike(f"{prefix}%"),
+                column.ilike(f"{escaped_prefix}%", escape="\\"),
             )
             .distinct()
             .order_by(asc(column))
