@@ -5,7 +5,7 @@ services:
     restart: always
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?ERRO CRITICO - A variavel POSTGRES_PASSWORD precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
       POSTGRES_DB: ${POSTGRES_DB:-internal_management}
     volumes:
       - postgres_prod_data:/var/lib/postgresql/data
@@ -36,7 +36,8 @@ services:
     container_name: internal_management_backend_prod
     restart: always
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:postgres@postgres:5432/internal_management}
+      ENVIRONMENT: production
+      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/internal_management}
       SECRET_KEY: "${SECRET_KEY:?ERRO CRITICO - A variavel SECRET_KEY precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-1}

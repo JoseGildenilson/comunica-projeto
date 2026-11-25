@@ -196,6 +196,25 @@ class LoginAttempt(Base):
     )
 
 
+class RevokedToken(Base):
+    """Modelo ORM para persistência de tokens JWT revogados na denylist."""
+
+    __tablename__ = "revoked_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    jti: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("ix_revoked_tokens_jti_expires_at", "jti", "expires_at"),
+    )
+
+
 class Equipment(Base):
     """Modelo ORM representando um equipamento de TI (Patrimônio)."""
 
