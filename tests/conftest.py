@@ -12,7 +12,14 @@ from alembic import command
 from alembic.config import Config
 from src.core.database import get_db, Base
 from src.core.security import hash_password
-from src.domain.models import User, EquipmentType, Sector, EquipmentStatus, MaintenanceType
+from src.domain.models import (
+    User,
+    EquipmentType,
+    Sector,
+    EquipmentStatus,
+    MaintenanceType,
+    RevokedToken,
+)
 from src.main import app
 
 
