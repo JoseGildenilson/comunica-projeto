@@ -10,6 +10,7 @@ export const AnimatedCounter: React.FC<AnimatedCounterProps> = ({ value, duratio
   const [count, setCount] = useState(0);
 
   useEffect(() => {
+    let frameId: number | null = null;
     let startTimestamp: number | null = null;
     const startValue = 0;
     const endValue = value;
@@ -26,11 +27,17 @@ export const AnimatedCounter: React.FC<AnimatedCounterProps> = ({ value, duratio
       setCount(current);
 
       if (progress < 1) {
-        window.requestAnimationFrame(step);
+        frameId = window.requestAnimationFrame(step);
       }
     };
 
-    window.requestAnimationFrame(step);
+    frameId = window.requestAnimationFrame(step);
+
+    return () => {
+      if (frameId !== null) {
+        window.cancelAnimationFrame(frameId);
+      }
+    };
   }, [value, duration]);
 
   return <span className={`font-mono tabular-nums ${className}`}>{count}</span>;

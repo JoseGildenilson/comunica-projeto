@@ -2,7 +2,7 @@
 
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.orm import Session
-from src.api.dependencies import get_current_user
+from src.api.dependencies import require_tecnico_role
 from src.core.database import get_db
 from src.domain.models import User
 from src.domain.schemas import DashboardMetricsResponse
@@ -17,7 +17,7 @@ router = APIRouter(prefix="/api/v1/dashboard", tags=["Dashboard"])
     status_code=status.HTTP_200_OK,
 )
 def get_dashboard_metrics(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_tecnico_role),
     db: Session = Depends(get_db),
 ):
     """Endpoint HTTP para recuperar os dados e indicadores do Dashboard."""

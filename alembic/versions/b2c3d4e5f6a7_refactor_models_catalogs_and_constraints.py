@@ -289,3 +289,81 @@ def downgrade() -> None:
     op.create_index("ix_users_email", "users", ["email"], unique=True)
     op.drop_constraint("chk_users_role_tecnico", "users", type_="check")
     op.drop_column("users", "deleted_at")
+
+    # Recria tabelas no esquema anterior a1b2c3d4e5f6
+    op.create_table(
+        "equipments",
+        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
+        sa.Column("name", sa.String(length=255), nullable=True),
+        sa.Column("serial_number", sa.String(length=255), nullable=True),
+        sa.Column("patrimony_number", sa.String(length=255), nullable=True),
+        sa.Column("hostname", sa.String(length=255), nullable=True),
+        sa.Column("brand", sa.String(length=255), nullable=True),
+        sa.Column("product_number", sa.String(length=255), nullable=True),
+        sa.Column("equipment_type", sa.String(length=100), nullable=False),
+        sa.Column("location", sa.String(length=100), nullable=False),
+        sa.Column("windows_key", sa.String(length=255), nullable=True),
+        sa.Column("last_maintenance_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("notes", sa.Text(), nullable=True),
+        sa.Column("description", sa.Text(), nullable=False),
+        sa.Column("status", sa.String(length=100), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(op.f("ix_equipments_equipment_type"), "equipments", ["equipment_type"], unique=False)
+    op.create_index(op.f("ix_equipments_hostname"), "equipments", ["hostname"], unique=True)
+    op.create_index(op.f("ix_equipments_location"), "equipments", ["location"], unique=False)
+    op.create_index(op.f("ix_equipments_patrimony_number"), "equipments", ["patrimony_number"], unique=True)
+    op.create_index(op.f("ix_equipments_serial_number"), "equipments", ["serial_number"], unique=True)
+    op.create_index(op.f("ix_equipments_status"), "equipments", ["status"], unique=False)
+
+    op.create_table(
+        "equipment_tags",
+        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
+        sa.Column("category", sa.String(length=50), nullable=False),
+        sa.Column("name", sa.String(length=100), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.PrimaryKeyConstraint("id"),
+        sa.UniqueConstraint("category", "name", name="uq_equipment_tag_category_name"),
+    )
+    op.create_index(op.f("ix_equipment_tags_category"), "equipment_tags", ["category"], unique=False)
+
+    op.create_table(
+        "equipment_movements",
+        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
+        sa.Column("equipment_id", sa.Integer(), nullable=False),
+        sa.Column("origin_location", sa.String(length=100), nullable=False),
+        sa.Column("destination_location", sa.String(length=100), nullable=False),
+        sa.Column("movement_date", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("notes", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["equipment_id"], ["equipments.id"]),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(op.f("ix_equipment_movements_equipment_id"), "equipment_movements", ["equipment_id"], unique=False)
+
+    op.create_table(
+        "equipment_maintenances",
+        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
+        sa.Column("equipment_id", sa.Integer(), nullable=False),
+        sa.Column("maintenance_date", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("maintenance_type", sa.String(length=100), nullable=False),
+        sa.Column("description", sa.Text(), nullable=False),
+        sa.Column("notes", sa.Text(), nullable=True),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["equipment_id"], ["equipments.id"]),
+        sa.PrimaryKeyConstraint("id"),
+    )
+    op.create_index(op.f("ix_equipment_maintenances_equipment_id"), "equipment_maintenances", ["equipment_id"], unique=False)
+
+    op.create_table(
+        "tickets",
+        sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
+        sa.Column("title", sa.String(length=255), nullable=False),
+        sa.Column("description", sa.Text(), nullable=True),
+        sa.Column("status", sa.String(length=50), nullable=False, server_default="pendente"),
+        sa.Column("created_by_id", sa.Integer(), nullable=False),
+        sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
+        sa.ForeignKeyConstraint(["created_by_id"], ["users.id"]),
+        sa.PrimaryKeyConstraint("id"),
+    )

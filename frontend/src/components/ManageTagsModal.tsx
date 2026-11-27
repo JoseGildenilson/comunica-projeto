@@ -103,8 +103,8 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
   const [addingTag, setAddingTag] = useState(false);
   const iconPickerRef = useRef<HTMLDivElement>(null);
 
-  // Map of local custom icons for tags
-  const [tagIcons, setTagIcons] = useState<Record<number, string>>(() => {
+  // Map of local custom icons for tags, indexed by `${category}:${id}`
+  const [tagIcons, setTagIcons] = useState<Record<string, string>>(() => {
     try {
       const saved = localStorage.getItem('equipment_tag_icons');
       return saved ? JSON.parse(saved) : {};
@@ -112,6 +112,21 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
       return {};
     }
   });
+
+  // Fechar popover de ícones ao clicar fora (Bug #27)
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (iconPickerRef.current && !iconPickerRef.current.contains(event.target as Node)) {
+        setIsIconPickerOpen(false);
+      }
+    };
+    if (isIconPickerOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [isIconPickerOpen]);
 
   // Editing state
   const [editingTagId, setEditingTagId] = useState<number | null>(null);
@@ -138,7 +153,8 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
       const data = await equipmentApi.getTags();
       setTags(data);
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao carregar tags.'));
+      const fallback = 'Erro ao carregar tags.';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setLoading(false);
     }
@@ -160,7 +176,8 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
     try {
       const createdTag = await equipmentApi.createTag(activeCategory, newTagName.trim());
       if (createdTag?.id) {
-        const nextMap = { ...tagIcons, [createdTag.id]: selectedIconName };
+        const iconKey = `${createdTag.category || activeCategory}:${createdTag.id}`;
+        const nextMap = { ...tagIcons, [iconKey]: selectedIconName };
         setTagIcons(nextMap);
         try {
           localStorage.setItem('equipment_tag_icons', JSON.stringify(nextMap));
@@ -173,7 +190,8 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
       await fetchTags();
       if (onTagsUpdated) onTagsUpdated();
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao cadastrar tag.'));
+      const fallback = 'Erro ao cadastrar tag.';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setAddingTag(false);
     }
@@ -202,14 +220,15 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
     setSavingEdit(true);
 
     try {
-      await equipmentApi.updateTag(tagId, editingTagName.trim());
+      await equipmentApi.updateTag(tagId, editingTagName.trim(), activeCategory);
       setEditingTagId(null);
       setEditingTagName('');
       setSuccessMsg('Tag renomeada com sucesso.');
       await fetchTags();
       if (onTagsUpdated) onTagsUpdated();
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao renomear tag.'));
+      const fallback = 'Erro ao renomear tag.';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setSavingEdit(false);
     }
@@ -220,13 +239,14 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
     setSuccessMsg(null);
 
     try {
-      await equipmentApi.deleteTag(tagId);
+      await equipmentApi.deleteTag(tagId, activeCategory);
       setDeletingTagId(null);
       setSuccessMsg('Tag excluída com sucesso.');
       await fetchTags();
       if (onTagsUpdated) onTagsUpdated();
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao excluir tag.'));
+      const fallback = 'Erro ao excluir tag.';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     }
   };
 
@@ -516,7 +536,8 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
                     );
                   }
 
-                  const TagIconComponent = getIconComponent(tagIcons[tag.id], activeCategoryObj?.icon);
+                  const iconKey = `${tag.category || activeCategory}:${tag.id}`;
+                  const TagIconComponent = getIconComponent(tagIcons[iconKey], activeCategoryObj?.icon);
 
                   return (
                     <div

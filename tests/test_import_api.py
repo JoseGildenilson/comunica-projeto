@@ -65,10 +65,11 @@ async def test_preview_endpoint_empty_file_bad_request(client: AsyncClient, auth
 @pytest.mark.anyio
 async def test_preview_endpoint_empty_filename_bad_request(client: AsyncClient, auth_headers):
     headers = auth_headers(role="tecnico")
-    files = {"file": ("", b"some data", "text/csv")}
+    files = {"file": ("   ", b"some data", "text/csv")}
     response = await client.post("/api/v1/equipments/import/preview", headers=headers, files=files)
 
-    assert response.status_code in (400, 422)
+    assert response.status_code == 400
+    assert "Nome do arquivo inválido ou ausente" in response.json()["detail"]
 
 
 @pytest.mark.anyio
@@ -119,10 +120,11 @@ async def test_execute_import_endpoint_success(client: AsyncClient, auth_headers
 @pytest.mark.anyio
 async def test_execute_import_endpoint_empty_filename_bad_request(client: AsyncClient, auth_headers):
     headers = auth_headers(role="tecnico")
-    files = {"file": ("", b"data", "text/csv")}
+    files = {"file": ("   ", b"data", "text/csv")}
     response = await client.post("/api/v1/equipments/import/execute", headers=headers, files=files)
 
-    assert response.status_code in (400, 422)
+    assert response.status_code == 400
+    assert "Nome do arquivo inválido ou ausente" in response.json()["detail"]
 
 
 @pytest.mark.anyio
@@ -184,3 +186,57 @@ async def test_preview_and_execute_internal_server_errors(client: AsyncClient, a
     res_exec = await client.post("/api/v1/equipments/import/execute", headers=headers, files=files2)
     assert res_exec.status_code == 500
     assert "Erro interno ao importar a planilha" in res_exec.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_preview_and_execute_binary_xls_rejected(client: AsyncClient, auth_headers):
+    headers = auth_headers(role="tecnico")
+    files = {"file": ("planilha_legada.xls", b"conteudo binario biff8", "application/vnd.ms-excel")}
+
+    res_prev = await client.post("/api/v1/equipments/import/preview", headers=headers, files=files)
+    assert res_prev.status_code == 400
+    assert "Formato .xls binário não é suportado" in res_prev.json()["detail"]
+
+    res_exec = await client.post("/api/v1/equipments/import/execute", headers=headers, files=files)
+    assert res_exec.status_code == 400
+    assert "Formato .xls binário não é suportado" in res_exec.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_preview_and_execute_file_size_exceeded_rejected(client: AsyncClient, auth_headers):
+    headers = auth_headers(role="tecnico")
+    big_data = b"0" * (10 * 1024 * 1024 + 50)
+    files = {"file": ("gigante.xlsx", big_data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+
+    res_prev = await client.post("/api/v1/equipments/import/preview", headers=headers, files=files)
+    assert res_prev.status_code == 400
+    assert "excede o limite máximo permitido de 10 MB" in res_prev.json()["detail"]
+
+    res_exec = await client.post("/api/v1/equipments/import/execute", headers=headers, files=files)
+    assert res_exec.status_code == 400
+    assert "excede o limite máximo permitido de 10 MB" in res_exec.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_execute_import_isolated_row_error_no_500_no_sql_leak(client: AsyncClient, auth_headers):
+    headers = auth_headers(role="tecnico")
+    headers_row = ["TIPO", "LOCALIZAÇÃO", "SITUAÇÃO", "DESCRIÇÃO", "Nº PATRIMÔNIO", "Nº SÉRIE", "MAC"]
+    row_valid = ["DESKTOP", "CTM", "EM USO", "PC Bom", "PAT-ISOL-01", "SN-ISOL-01", "AA:BB:CC:DD:EE:01"]
+    row_invalid_mac = ["NOTEBOOK", "CTM", "EM USO", "Note Ruim", "PAT-ISOL-02", "SN-ISOL-02", "MAC_INVALIDO_NAO_IEEE"]
+
+    excel_bytes = create_mock_excel("Patrimônio", [headers_row, row_valid, row_invalid_mac])
+    files = {"file": ("import_parcial.xlsx", excel_bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
+
+    response = await client.post("/api/v1/equipments/import/execute", headers=headers, files=files)
+    assert response.status_code == 200
+    data = response.json()
+    assert data["success"] is True
+    assert data["created_count"] == 1
+    assert len(data["errors"]) == 1
+    err_str = data["errors"][0]
+    assert "Linha 3" in err_str
+    assert "MAC inválido" in err_str
+    # Verifica que não vazou SQL ou detalhes de banco
+    assert "SELECT" not in err_str
+    assert "INSERT" not in err_str
+    assert "[SQL:" not in err_str

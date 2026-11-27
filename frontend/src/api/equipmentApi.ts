@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { attachAuthRefreshInterceptor } from './client';
 import {
   Equipment,
   EquipmentCreatePayload,
@@ -19,12 +20,39 @@ export const equipmentHttpClient = axios.create({
   },
 });
 
+export const catalogHttpClient = axios.create({
+  baseURL: `${API_BASE_URL}/api/v1`,
+  withCredentials: true,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+});
+
+attachAuthRefreshInterceptor(equipmentHttpClient);
+attachAuthRefreshInterceptor(catalogHttpClient);
+
+const getCatalogEndpoint = (category: string): string => {
+  const norm = category.toLowerCase();
+  switch (norm) {
+    case 'tipo':
+      return '/equipment-types';
+    case 'localizacao':
+      return '/sectors';
+    case 'situacao':
+      return '/equipment-statuses';
+    case 'tipo_manutencao':
+      return '/maintenance-types';
+    default:
+      return '/equipment-types';
+  }
+};
+
 export const equipmentApi = {
   getEquipments: async (params?: EquipmentFilterParams): Promise<EquipmentListResponse> => {
     const response = await equipmentHttpClient.get<EquipmentListResponse>('', {
       params,
       paramsSerializer: {
-        indexes: null, // serializa arrays como ?type=Notebook&type=Desktop
+        indexes: null, // serializa arrays como ?type=1&type=2
       },
     });
     return response.data;
@@ -32,6 +60,11 @@ export const equipmentApi = {
 
   getEquipmentDetail: async (id: number): Promise<Equipment> => {
     const response = await equipmentHttpClient.get<Equipment>(`/${id}`);
+    return response.data;
+  },
+
+  getWindowsKey: async (id: number): Promise<{ windows_product_key: string }> => {
+    const response = await equipmentHttpClient.get<{ windows_product_key: string }>(`/${id}/windows-key`);
     return response.data;
   },
 
@@ -53,16 +86,51 @@ export const equipmentApi = {
   },
 
   createTag: async (category: string, name: string): Promise<EquipmentTag> => {
-    const response = await equipmentHttpClient.post<EquipmentTag>('/tags', { category, name });
-    return response.data;
+    const endpoint = getCatalogEndpoint(category);
+    try {
+      const response = await catalogHttpClient.post<any>(endpoint, { name });
+      return {
+        id: response.data.id,
+        category,
+        name: response.data.name,
+        created_at: response.data.created_at || new Date().toISOString(),
+      };
+    } catch {
+      // Fallback para rota unificada /tags
+      const response = await equipmentHttpClient.post<EquipmentTag>('/tags', { category, name });
+      return response.data;
+    }
   },
 
-  updateTag: async (id: number, name: string): Promise<EquipmentTag> => {
+  updateTag: async (id: number, name: string, category?: string): Promise<EquipmentTag> => {
+    if (category) {
+      const endpoint = getCatalogEndpoint(category);
+      try {
+        const response = await catalogHttpClient.put<any>(`${endpoint}/${id}`, { name });
+        return {
+          id: response.data.id,
+          category,
+          name: response.data.name,
+          created_at: response.data.created_at || new Date().toISOString(),
+        };
+      } catch {
+        // Fallback
+      }
+    }
     const response = await equipmentHttpClient.put<EquipmentTag>(`/tags/${id}`, { name });
     return response.data;
   },
 
-  deleteTag: async (id: number): Promise<{ message: string }> => {
+  deleteTag: async (id: number, category?: string): Promise<{ message: string }> => {
+    if (category) {
+      const endpoint = getCatalogEndpoint(category);
+      try {
+        const response = await catalogHttpClient.delete<{ message: string }>(`${endpoint}/${id}`);
+        return response.data;
+      } catch {
+        // Fallback
+      }
+    }
     const response = await equipmentHttpClient.delete<{ message: string }>(`/tags/${id}`);
     return response.data;
   },
@@ -107,11 +175,27 @@ export const equipmentApi = {
       maintenance_date?: string;
       maintenance_type?: string;
       description?: string;
-      notes?: string;
+      notes?: string | null;
     }
   ): Promise<EquipmentMaintenance> => {
     const response = await equipmentHttpClient.put<EquipmentMaintenance>(
       `/${equipmentId}/maintenances/${maintenanceId}`,
+      payload
+    );
+    return response.data;
+  },
+
+  completeMaintenance: async (
+    equipmentId: number,
+    maintenanceId: number,
+    payload: {
+      new_status_id: number;
+      completed_at?: string;
+      notes?: string;
+    }
+  ): Promise<EquipmentMaintenance> => {
+    const response = await equipmentHttpClient.post<EquipmentMaintenance>(
+      `/${equipmentId}/maintenances/${maintenanceId}/complete`,
       payload
     );
     return response.data;
@@ -152,5 +236,3 @@ export const equipmentApi = {
     return { data: response.data, filename };
   },
 };
-
-

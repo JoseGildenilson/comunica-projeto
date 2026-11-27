@@ -32,6 +32,7 @@ class ParsedSpreadsheetRow:
     last_maintenance_at: datetime | None = None
     hist_mov: str | None = None
     notes: str | None = None
+    has_real_description: bool = True
 
 
 @dataclass
@@ -56,8 +57,9 @@ def _normalize_header(header: str | None) -> str:
 
 
 def _map_headers(raw_headers: list[Any]) -> dict[str, int]:
-    """Mapeia os cabeçalhos encontrados para os campos canônicos do sistema."""
+    """Mapeia os cabeçalhos encontrados para os campos canônicos do sistema em duas fases."""
     mapping: dict[str, int] = {}
+    used_indices: set[int] = set()
 
     canonical_patterns: dict[str, list[str]] = {
         "equipment_type": ["tipo", "tipodeequipamento", "categoria"],
@@ -115,6 +117,7 @@ def _map_headers(raw_headers: list[Any]) -> dict[str, int]:
         "notes": ["observacoes", "observacao", "obs", "comentarios", "notas"],
     }
 
+    # Fase 1: correspondência exata
     for idx, raw_h in enumerate(raw_headers):
         if raw_h is None:
             continue
@@ -122,9 +125,25 @@ def _map_headers(raw_headers: list[Any]) -> dict[str, int]:
         if not norm_h:
             continue
         for field, patterns in canonical_patterns.items():
-            if field not in mapping and any(p in norm_h or norm_h in p for p in patterns):
+            if field not in mapping and norm_h in patterns:
                 mapping[field] = idx
+                used_indices.add(idx)
                 break
+
+    # Fase 2: correspondência parcial unidirecional para cabeçalhos não casados
+    # apenas com padrões longos (len(p) >= 5), evitando falsos positivos
+    for idx, raw_h in enumerate(raw_headers):
+        if idx in used_indices or raw_h is None:
+            continue
+        norm_h = _normalize_header(str(raw_h))
+        if not norm_h or len(norm_h) < 5:
+            continue
+        for field, patterns in canonical_patterns.items():
+            if field not in mapping:
+                if any(len(p) >= 5 and p in norm_h for p in patterns):
+                    mapping[field] = idx
+                    used_indices.add(idx)
+                    break
 
     return mapping
 
@@ -180,7 +199,11 @@ def parse_spreadsheet(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
 
     lower_filename = filename.lower()
 
-    if lower_filename.endswith((".xlsx", ".xlsm", ".xltx", ".xltm", ".xls")):
+    if lower_filename.endswith(".xls"):
+        raise ValueError(
+            "Formato .xls binário não é suportado. Salve o arquivo no formato .xlsx ou .csv antes de importar."
+        )
+    elif lower_filename.endswith((".xlsx", ".xlsm", ".xltx", ".xltm")):
         return _parse_excel(file_bytes, filename)
     elif lower_filename.endswith(".csv"):
         return _parse_csv(file_bytes, filename)
@@ -234,7 +257,9 @@ def _parse_excel(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
         eq_type = _clean_str(get_val("equipment_type")) or "OUTROS"
         loc = _clean_str(get_val("location")) or "GERAL"
         status = _clean_str(get_val("status")) or "Em uso"
-        desc = _clean_str(get_val("description")) or eq_type
+        raw_desc = _clean_str(get_val("description"))
+        desc = raw_desc or eq_type
+        has_real_desc = raw_desc is not None
         pat = _clean_str(get_val("patrimony_number"))
         ser = _clean_str(get_val("serial_number"))
         brand = _clean_str(get_val("brand"))
@@ -268,6 +293,7 @@ def _parse_excel(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
                 last_maintenance_at=last_maint,
                 hist_mov=hist_mov,
                 notes=notes,
+                has_real_description=has_real_desc,
             )
         )
 
@@ -292,19 +318,25 @@ def _parse_csv(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
     if content_str is None:
         raise ValueError("Não foi possível decodificar o arquivo CSV com codificações suportadas.")
 
-    lines = [line for line in content_str.splitlines() if line.strip()]
-    if not lines:
+    if not content_str.strip():
         raise ValueError("O arquivo CSV está vazio.")
 
-    sample = "\n".join(lines[:5])
+    sample = content_str[:2048]
     try:
         dialect = csv.Sniffer().sniff(sample, delimiters=";,|\t,")
         delimiter = dialect.delimiter
     except Exception:
-        delimiter = ";" if ";" in lines[0] else ","
+        first_line = next((line for line in content_str.splitlines() if line.strip()), "")
+        delimiter = ";" if ";" in first_line else ","
 
-    reader = csv.reader(lines, delimiter=delimiter)
+    reader = csv.reader(io.StringIO(content_str), delimiter=delimiter)
     raw_headers = next(reader)
+
+    while not any(str(h).strip() for h in raw_headers):
+        try:
+            raw_headers = next(reader)
+        except StopIteration:
+            raise ValueError("O arquivo CSV está vazio.")
 
     header_mapping = _map_headers(raw_headers)
     headers_display = [str(h).strip() for h in raw_headers if str(h).strip()]
@@ -323,7 +355,9 @@ def _parse_csv(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
         eq_type = _clean_str(get_val("equipment_type")) or "OUTROS"
         loc = _clean_str(get_val("location")) or "GERAL"
         status = _clean_str(get_val("status")) or "Em uso"
-        desc = _clean_str(get_val("description")) or eq_type
+        raw_desc = _clean_str(get_val("description"))
+        desc = raw_desc or eq_type
+        has_real_desc = raw_desc is not None
         pat = _clean_str(get_val("patrimony_number"))
         ser = _clean_str(get_val("serial_number"))
         brand = _clean_str(get_val("brand"))
@@ -357,6 +391,7 @@ def _parse_csv(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
                 last_maintenance_at=last_maint,
                 hist_mov=hist_mov,
                 notes=notes,
+                has_real_description=has_real_desc,
             )
         )
 

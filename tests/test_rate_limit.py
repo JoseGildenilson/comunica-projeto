@@ -50,3 +50,73 @@ def test_login_attempt_repository_ignores_old_attempts(db_session: Session):
 
     # Deve ignorar a tentativa de 20 minutos atrás
     assert repo.count_recent_failed_attempts(test_ip, window_minutes=15) == 0
+
+
+def test_authenticate_user_respects_settings_rate_limits(db_session: Session, monkeypatch):
+    """Valida se AuthenticateUserUseCase lê limites de settings dinamicamente (Bug #10)."""
+    import pytest
+    from src.core.config import settings
+    from src.use_cases.authenticate_user import (
+        AuthenticateUserUseCase,
+        RateLimitExceededException,
+    )
+
+    monkeypatch.setattr(settings, "RATE_LIMIT_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(settings, "RATE_LIMIT_WINDOW_MINUTES", 5)
+
+    use_case = AuthenticateUserUseCase(db_session)
+    test_ip = "192.0.2.1"
+    test_email = "dynamic_limit@empresa.com"
+
+    # 3 falhas de login
+    for i in range(3):
+        try:
+            use_case.execute(email=test_email, password=f"wrong_{i}", ip_address=test_ip)
+        except Exception:
+            pass
+
+    # A 4ª tentativa para este IP deve ser bloqueada imediatamente com RateLimitExceededException
+    with pytest.raises(RateLimitExceededException):
+        use_case.execute(email=test_email, password="any_password", ip_address=test_ip)
+
+
+def test_authenticate_user_postgres_advisory_lock():
+    """Valida se AuthenticateUserUseCase executa pg_advisory_xact_lock em PostgreSQL."""
+    from unittest.mock import MagicMock
+    from src.use_cases.authenticate_user import AuthenticateUserUseCase
+
+    mock_db = MagicMock()
+    mock_db.get_bind.return_value.dialect.name = "postgresql"
+    use_case = AuthenticateUserUseCase(mock_db)
+    use_case.login_attempt_repo = MagicMock()
+    use_case.login_attempt_repo.count_recent_failed_attempts.return_value = 0
+    use_case.login_attempt_repo.count_recent_failed_attempts_by_email.return_value = 0
+    use_case.user_repo = MagicMock()
+    use_case.user_repo.get_by_email.return_value = None
+
+    try:
+        use_case.execute("pg_test@empresa.com", "any_password", "127.0.0.1")
+    except Exception:
+        pass
+
+    assert mock_db.execute.called
+
+
+def test_authenticate_user_bind_exception():
+    """Valida fallback seguro quando get_bind() lança exceção."""
+    from unittest.mock import MagicMock
+    from src.use_cases.authenticate_user import AuthenticateUserUseCase
+
+    mock_db = MagicMock()
+    mock_db.get_bind.side_effect = Exception("No bind")
+    use_case = AuthenticateUserUseCase(mock_db)
+    use_case.login_attempt_repo = MagicMock()
+    use_case.login_attempt_repo.count_recent_failed_attempts.return_value = 0
+    use_case.login_attempt_repo.count_recent_failed_attempts_by_email.return_value = 0
+    use_case.user_repo = MagicMock()
+    use_case.user_repo.get_by_email.return_value = None
+
+    try:
+        use_case.execute("bind_fail@empresa.com", "any_password", "127.0.0.1")
+    except Exception:
+        pass

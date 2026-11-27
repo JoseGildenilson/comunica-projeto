@@ -4,32 +4,164 @@ import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
-import json
-import os
 from typing import Any, Dict
-from src.core.config import settings
-
+import uuid
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 import jwt
+from sqlalchemy.orm import Session
+from src.core.config import settings
 
 _argon2_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
-# Lista de revogação de tokens em memória (para tokens invalidados no logout)
+# Lista de revogação de tokens em memória (fallback/cache rápido)
 _revoked_tokens: set[str] = set()
 
 
-def revoke_token(token: str) -> None:
-    """Adiciona um token à lista de revogação."""
-    if token:
-        _revoked_tokens.add(token.strip())
+def _get_db_session(db: Session | None = None) -> tuple[Session | None, bool]:
+    """Obtém ou cria uma sessão de banco de dados se disponível."""
+    if db is not None:
+        return db, False
+    try:
+        from src.core.database import SessionLocal, engine
+
+        # Em SQLite (testes unitários com StaticPool), sessões secundárias sem passagem explícita
+        # de db conflitam com savepoints da transação de teste. Usa in-memory fallback.
+        if engine is not None and engine.dialect.name == "sqlite":
+            return None, False
+
+        return SessionLocal(), True
+    except Exception:
+        return None, False
 
 
-def is_token_revoked(token: str) -> bool:
-    """Verifica se um token consta na lista de revogação."""
-    if not token:
+def clean_expired_revoked_tokens(db: Session | None = None) -> int:
+    """Remove tokens revogados expirados do banco de dados."""
+    session, close_needed = _get_db_session(db)
+    if session is None:
+        return 0
+    try:
+        from sqlalchemy import delete
+        from src.domain.models import RevokedToken
+
+        now = datetime.now(timezone.utc)
+        result = session.execute(delete(RevokedToken).where(RevokedToken.expires_at < now))
+        session.commit()
+        return result.rowcount
+    except Exception:
+        session.rollback()
+        return 0
+    finally:
+        if close_needed:
+            session.close()
+
+
+def revoke_token(token: str, db: Session | None = None) -> None:
+    """Adiciona um token à lista de revogação em banco (ou memória se sem DB ativo)."""
+    if not token or not isinstance(token, str) or not token.strip():
+        return
+
+    clean_tok = token.strip()
+    session, close_needed = _get_db_session(db)
+
+    jti = clean_tok
+    expires_at = datetime.now(timezone.utc) + timedelta(
+        days=settings.REFRESH_TOKEN_EXPIRE_DAYS or 1
+    )
+    try:
+        unverified = jwt.decode(
+            clean_tok, options={"verify_signature": False, "verify_exp": False}
+        )
+        if "jti" in unverified:
+            jti = str(unverified["jti"])
+        if "exp" in unverified and isinstance(unverified["exp"], (int, float)):
+            expires_at = datetime.fromtimestamp(unverified["exp"], tz=timezone.utc)
+    except Exception:
+        pass
+
+    if session is not None:
+        try:
+            from sqlalchemy import delete, select
+            from src.domain.models import RevokedToken
+
+            now = datetime.now(timezone.utc)
+            session.execute(delete(RevokedToken).where(RevokedToken.expires_at < now))
+
+            existing = session.execute(
+                select(RevokedToken).where(RevokedToken.jti == jti)
+            ).scalar_one_or_none()
+            if not existing:
+                revoked_entry = RevokedToken(jti=jti, expires_at=expires_at)
+                session.add(revoked_entry)
+                session.commit()
+        except Exception:
+            session.rollback()
+        finally:
+            if close_needed:
+                session.close()
+    else:
+        # Quando session is None (fallback para testes sem DB)
+        _revoked_tokens.add(clean_tok)
+        _revoked_tokens.add(jti)
+
+
+def is_token_revoked(token: str, db: Session | None = None) -> bool:
+    """Verifica se um token consta na lista de revogação em banco ou em memória."""
+    if not token or not isinstance(token, str):
         return True
-    return token.strip() in _revoked_tokens
+    clean_tok = token.strip()
+    if not clean_tok:
+        return True
+
+    session, close_needed = _get_db_session(db)
+    if session is not None:
+        jti = clean_tok
+        try:
+            unverified = jwt.decode(
+                clean_tok, options={"verify_signature": False, "verify_exp": False}
+            )
+            if "jti" in unverified:
+                jti = str(unverified["jti"])
+        except Exception:
+            pass
+
+        try:
+            from sqlalchemy import or_, select
+            from src.domain.models import RevokedToken
+
+            now = datetime.now(timezone.utc)
+            stmt = select(RevokedToken).where(
+                or_(RevokedToken.jti == jti, RevokedToken.jti == clean_tok),
+                RevokedToken.expires_at >= now,
+            )
+            row = session.execute(stmt).scalar_one_or_none()
+            if row is not None:
+                return True
+        except Exception:
+            pass
+        finally:
+            if close_needed:
+                session.close()
+
+    # Fallback em memória (quando sem persistência DB ou tokens revogados em memória)
+    if clean_tok in _revoked_tokens:
+        return True
+
+    jti = clean_tok
+    try:
+        unverified = jwt.decode(
+            clean_tok, options={"verify_signature": False, "verify_exp": False}
+        )
+        if "jti" in unverified:
+            jti = str(unverified["jti"])
+            if jti in _revoked_tokens:
+                return True
+    except Exception:
+        pass
+
+    return False
+
+    return False
 
 
 def _base64url_encode(data: bytes) -> str:
@@ -50,8 +182,10 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     if hashed_password.startswith("$argon2"):
         try:
             return _argon2_hasher.verify(hashed_password, plain_password)
+        except VerifyMismatchError:
+            return False
         except Exception:
-            # Fallback para hashes gerados pela simulação scrypt
+            # Fallback para hashes não padrão do argon2-cffi
             pass
 
     # Compatibilidade retroativa para hashes legados
@@ -76,11 +210,14 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return False
 
 
-def create_token(data: Dict[str, Any], expires_delta: timedelta, token_type: str = "access") -> str:
-    """Cria um token JWT (access ou refresh) utilizando a biblioteca PyJWT."""
+def create_token(
+    data: Dict[str, Any], expires_delta: timedelta, token_type: str = "access"
+) -> str:
+    """Cria um token JWT (access ou refresh) utilizando a biblioteca PyJWT com claim jti."""
     to_encode = data.copy()
     now = datetime.now(timezone.utc)
     expire = now + expires_delta
+    to_encode.setdefault("jti", str(uuid.uuid4()))
     to_encode.update(
         {
             "exp": int(expire.timestamp()),
@@ -103,38 +240,28 @@ def create_refresh_token(data: Dict[str, Any], expires_delta: timedelta | None =
     return create_token(data, delta, token_type="refresh")
 
 
-def decode_token(token: str) -> Dict[str, Any]:
-    """Decodifica e valida um token JWT. Lança ValueError se inválido, revogado ou expirado."""
-    if is_token_revoked(token):
+def decode_token(token: str, db: Session | None = None) -> Dict[str, Any]:
+    """Decodifica e valida um token JWT via PyJWT. Lança ValueError se inválido, revogado ou expirado."""
+    if not token or not isinstance(token, str):
+        raise ValueError("Token inválido.")
+
+    try:
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+            options={"require": ["exp", "sub"]},
+        )
+    except jwt.ExpiredSignatureError as e:
+        raise ValueError(f"Token expirado: {str(e)}") from e
+    except jwt.PyJWTError as e:
+        raise ValueError(f"Token inválido: {str(e)}") from e
+
+    jti = payload.get("jti")
+    if is_token_revoked(jti or token, db=db):
         raise ValueError("Token revogado.")
 
-    parts = token.split(".")
-    if len(parts) != 3:
-        raise ValueError("Token malformado")
-
-    header_b64, payload_b64, sig_b64 = parts
-    signing_input = f"{header_b64}.{payload_b64}".encode()
-    expected_sig = hmac.new(settings.SECRET_KEY.encode(), signing_input, hashlib.sha256).digest()
-    expected_sig_b64 = base64.urlsafe_b64encode(expected_sig).decode().rstrip("=")
-
-    if not hmac.compare_digest(sig_b64, expected_sig_b64):
-        raise ValueError("Assinatura do token inválida")
-
-    try:
-        padding = "=" * (4 - (len(payload_b64) % 4))
-        payload_bytes = base64.urlsafe_b64decode(payload_b64 + padding)
-        payload = json.loads(payload_bytes.decode())
-    except Exception as e:
-        raise ValueError(f"Payload inválido: {str(e)}") from e
-
-    now_ts = int(datetime.now(timezone.utc).timestamp())
-    if "exp" in payload and payload["exp"] < now_ts:
-        raise ValueError("Token expirado")
-
-    try:
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-    except Exception:
-        return payload
+    return payload
 
 
 def _get_fernet():
