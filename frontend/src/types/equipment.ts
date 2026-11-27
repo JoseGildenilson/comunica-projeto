@@ -28,13 +28,14 @@ export interface EquipmentMaintenance {
 
 export interface EquipmentTag {
   id: number;
-  category: 'tipo' | 'localizacao' | 'situacao' | string;
+  category: 'tipo' | 'localizacao' | 'situacao' | 'tipo_manutencao' | string;
   name: string;
   created_at: string;
 }
 
 export interface Equipment {
   id: number;
+  version_id?: number;
   serial_number: string;
   patrimony_number?: string | null;
   hostname?: string | null;
@@ -82,6 +83,7 @@ export interface EquipmentCreatePayload {
   windows_product_key?: string | null;
   last_maintenance_at?: string | null;
   notes?: string | null;
+  version_id?: number;
 }
 
 export interface EquipmentListResponse {
@@ -95,11 +97,13 @@ export interface EquipmentListResponse {
 export interface EquipmentFilterParams {
   page?: number;
   limit?: number;
-  type?: string | string[];
+  type?: number | number[] | string | string[];
+  sector?: number | number[];
   location?: string | string[];
-  status?: string | string[];
+  status?: number | number[] | string | string[];
   patrimony_number?: string | string[];
   serial_number?: string | string[];
+  model?: string | string[];
   product_number?: string | string[];
   search?: string;
   sort_by?: string;

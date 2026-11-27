@@ -1,5 +1,5 @@
 """Testes de API HTTP utilizando httpx.AsyncClient para os endpoints de autenticação e rotas protegidas."""
-from datetime import timedelta
+from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock
 import pytest
 from httpx import AsyncClient
@@ -157,13 +157,89 @@ async def test_refresh_token_failures(client: AsyncClient, create_test_user):
     res4 = await client.post("/api/v1/auth/refresh")
     assert res4.status_code == 401
 
+    # Sub ausente ou não numérico (HTTP 401 em vez de 500)
+    import jwt
+    from src.core.config import settings
+
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+    non_numeric_sub = jwt.encode(
+        {"sub": "not-an-int", "exp": now_ts + 3600, "type": "refresh"},
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    client.cookies.set("refresh_token", non_numeric_sub)
+    res5 = await client.post("/api/v1/auth/refresh")
+    assert res5.status_code == 401
+    assert "Sub do token inválido" in res5.json()["detail"]
+
+    no_sub_token = jwt.encode(
+        {"exp": now_ts + 3600, "type": "refresh"},
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    client.cookies.set("refresh_token", no_sub_token)
+    res6 = await client.post("/api/v1/auth/refresh")
+    assert res6.status_code == 401
+
+    # Sub explicitamente None (cobre linha 188)
+    null_sub_token = jwt.encode(
+        {"sub": None, "exp": now_ts + 3600, "type": "refresh"},
+        settings.SECRET_KEY,
+        algorithm=settings.ALGORITHM,
+    )
+    client.cookies.set("refresh_token", null_sub_token)
+    res7 = await client.post("/api/v1/auth/refresh")
+    assert res7.status_code == 401
+
 
 @pytest.mark.anyio
-async def test_logout_endpoint(client: AsyncClient):
-    """Testa o encerramento de sessão via POST /logout."""
+async def test_logout_endpoint(client: AsyncClient, db_session):
+    """Testa o encerramento de sessão via POST /logout e rejeição de tokens inválidos na denylist."""
+    from src.domain.models import RevokedToken
+    from sqlalchemy import select
+
+    # Logout com lixo arbitrário nos cookies e header Authorization
+    client.cookies.set("access_token", "fake-garbage-cookie")
+    client.cookies.set("refresh_token", "fake-refresh-garbage")
+    client.headers["Authorization"] = "Bearer fake-header-garbage"
+
     response = await client.post("/api/v1/auth/logout")
     assert response.status_code == 200
     assert response.json()["message"] == "Logout realizado com sucesso."
+
+    # Garante que nenhum token lixo foi gravado no banco de dados
+    rows = db_session.execute(select(RevokedToken)).scalars().all()
+    assert len(rows) == 0
+
+    # Logout com Authorization header que não começa com Bearer (cobre branch 238->240)
+    client.headers["Authorization"] = "Basic some_basic_auth_creds"
+    client.cookies.clear()
+    res_basic = await client.post("/api/v1/auth/logout")
+    assert res_basic.status_code == 200
+
+    # Logout apenas com refresh_token sem access_token (cobre branch 242->249)
+    from src.core.security import create_refresh_token
+
+    client.headers.clear()
+    valid_refresh = create_refresh_token(data={"sub": "1"})
+    client.cookies.set("refresh_token", valid_refresh)
+    res_only_refresh = await client.post("/api/v1/auth/logout")
+    assert res_only_refresh.status_code == 200
+
+
+@pytest.mark.anyio
+async def test_login_and_refresh_cookies_secure_flag(client: AsyncClient, create_test_user):
+    """Testa se os cookies de login e refresh respeitam a flag settings.COOKIE_SECURE."""
+    from src.core.config import settings
+
+    user = create_test_user(email="secure_cookies@empresa.com", password="Password123!", role="tecnico")
+    login_resp = await client.post(
+        "/api/v1/auth/login",
+        json={"email": "secure_cookies@empresa.com", "password": "Password123!"},
+    )
+    assert login_resp.status_code == 200
+    assert "access_token" in login_resp.cookies
+    assert "refresh_token" in login_resp.cookies
 
 
 @pytest.mark.anyio

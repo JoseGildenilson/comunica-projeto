@@ -56,11 +56,11 @@ def tecnico_headers(create_test_user):
 
 def test_settings_trusted_proxies_cookie_secure_and_encryption_key(monkeypatch):
     s_str = Settings(TRUSTED_PROXIES="10.0.0.1, 127.0.0.1", COOKIE_SECURE=True)
-    assert s_str.TRUSTED_PROXIES == ["10.0.0.1", "127.0.0.1"]
+    assert s_str.TRUSTED_PROXIES == {"10.0.0.1", "127.0.0.1"}
     assert s_str.COOKIE_SECURE is True
 
     s_list = Settings(TRUSTED_PROXIES=["192.168.1.1"], COOKIE_SECURE=False)
-    assert s_list.TRUSTED_PROXIES == ["192.168.1.1"]
+    assert s_list.TRUSTED_PROXIES == {"192.168.1.1"}
     assert s_list.COOKIE_SECURE is False
 
     monkeypatch.setenv("COOKIE_SECURE", "true")
@@ -431,7 +431,7 @@ def test_import_upsert_restoration_conflict_and_actor_fallbacks(
     s2 = test_catalogs["sector_com"]
     st_id = test_catalogs["status_em_uso"].id
 
-    # 1. Restoration conflict on deleted equipment during upsert
+    # 1. Restoration conflict on deleted equipment during upsert (isolated per row)
     active_eq = Equipment(
         patrimony_number="PAT-ACT-CONF",
         hostname="HOST-CONFLICT",
@@ -458,8 +458,10 @@ def test_import_upsert_restoration_conflict_and_actor_fallbacks(
         "Desktop;TI;Em uso;Restaurar;PAT-DEL-CONF\n"
     ).encode("utf-8")
     uc = ExecuteSpreadsheetImportUseCase(db_session)
-    with pytest.raises(ValueError, match="Conflito ao restaurar equipamento"):
-        uc.execute(csv_conflict, "conflict.csv")
+    res_conflict = uc.execute(csv_conflict, "conflict.csv")
+    assert res_conflict.success is False
+    assert res_conflict.updated_count == 0
+    assert any("Conflito ao restaurar equipamento" in err for err in res_conflict.errors)
 
     # 2. Sector change upsert without performed_by_user_id and NO users in DB -> skips movement safely
     csv_move_no_user = (

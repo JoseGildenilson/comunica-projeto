@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { equipmentApi } from '../api/equipmentApi';
 
 export interface AutocompleteFilterInputProps {
-  field: 'patrimony_number' | 'serial_number' | 'product_number';
+  field: 'patrimony_number' | 'serial_number' | 'product_number' | 'model';
   placeholder: string;
   selectedValues: string[];
   onAddValue: (value: string) => void;
@@ -34,10 +34,13 @@ export const AutocompleteFilterInput: React.FC<AutocompleteFilterInputProps> = (
   }, []);
 
   // Busca sugestões com debounce de 300ms quando prefixo >= 2 caracteres (RN-AC-01, RN-AC-06)
+  // Utiliza flag de cancelamento e AbortController para prevenir race conditions (Bug #24)
   useEffect(() => {
     if (debounceTimerRef.current) {
       clearTimeout(debounceTimerRef.current);
     }
+
+    let isCurrent = true;
 
     const clean = inputValue.trim();
     if (clean.length < 2) {
@@ -46,14 +49,19 @@ export const AutocompleteFilterInput: React.FC<AutocompleteFilterInputProps> = (
       return;
     }
 
+    // Mapeia campo de produto para 'model' exigido pelo backend
+    const apiField = field === 'product_number' ? 'model' : field;
+
     debounceTimerRef.current = setTimeout(async () => {
       try {
-        const results = await equipmentApi.getSuggestions(field, clean, 10);
+        const results = await equipmentApi.getSuggestions(apiField, clean, 10);
+        if (!isCurrent) return;
         // Oculta valores já selecionados nos chips ativos (RN-AC-07)
         const filtered = results.filter((item) => !selectedValues.includes(item));
         setSuggestions(filtered);
         setIsOpen(filtered.length > 0);
       } catch (err) {
+        if (!isCurrent) return;
         console.error('Erro ao buscar sugestões:', err);
         setSuggestions([]);
         setIsOpen(false);
@@ -61,6 +69,7 @@ export const AutocompleteFilterInput: React.FC<AutocompleteFilterInputProps> = (
     }, 300);
 
     return () => {
+      isCurrent = false;
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
       }

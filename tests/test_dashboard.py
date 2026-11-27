@@ -122,3 +122,39 @@ async def test_dashboard_api_forbidden_for_colaborador(client: AsyncClient, crea
     assert response.status_code == 403
     assert "Acesso restrito exclusivamente a usuários com perfil técnico" in response.json()["detail"]
 
+
+def test_dashboard_repository_case_insensitive_status(db_session: Session, test_catalogs):
+    st_uso = test_catalogs["status_em_uso"]
+    st_uso.name = "EM USO"
+    st_maint = test_catalogs["status_em_manutencao"]
+    st_maint.name = "Em Manutenção"
+    st_ocioso = test_catalogs["status_ocioso"]
+    st_ocioso.name = "OCIOSO"
+    db_session.flush()
+
+    eq1 = Equipment(
+        patrimony_number="PAT-CASE-1",
+        equipment_type_id=test_catalogs["type"].id,
+        sector_id=test_catalogs["sector_ti"].id,
+        status_id=st_uso.id,
+    )
+    eq2 = Equipment(
+        patrimony_number="PAT-CASE-2",
+        equipment_type_id=test_catalogs["type"].id,
+        sector_id=test_catalogs["sector_ti"].id,
+        status_id=st_maint.id,
+    )
+    eq3 = Equipment(
+        patrimony_number="PAT-CASE-3",
+        equipment_type_id=test_catalogs["type"].id,
+        sector_id=test_catalogs["sector_ti"].id,
+        status_id=st_ocioso.id,
+    )
+    db_session.add_all([eq1, eq2, eq3])
+    db_session.flush()
+
+    repo = DashboardRepository(db_session)
+    metrics = repo.get_metrics()
+    assert metrics["equipments_in_use"] >= 1
+    assert metrics["equipments_in_maintenance"] >= 1
+    assert metrics["equipments_idle"] >= 1

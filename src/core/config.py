@@ -1,7 +1,7 @@
 """Módulo de configurações centrais da aplicação."""
 
 import os
-from typing import List, Optional
+from typing import Optional
 from pydantic import BaseModel, Field
 
 KNOWN_INSECURE_PLACEHOLDERS = {
@@ -17,98 +17,93 @@ KNOWN_INSECURE_PLACEHOLDERS = {
 }
 
 
+def _get_int_env(key: str, default: int) -> int:
+    val = os.getenv(key)
+    if val is not None:
+        try:
+            return int(val.strip())
+        except (ValueError, TypeError):
+            pass
+    return default
+
+
+def _get_bool_env(key: str, default: bool) -> bool:
+    val = os.getenv(key)
+    if val is not None:
+        return val.strip().lower() in ("true", "1", "yes", "on")
+    return default
+
+
+def _get_set_env(key: str, default: str) -> set[str]:
+    raw = os.getenv(key, default)
+    return {item.strip() for item in raw.split(",") if item.strip()}
+
+
 class Settings(BaseModel):
     """Configurações da aplicação."""
 
     PROJECT_NAME: str = "Gestão de Patrimônio e Suporte"
-    ENVIRONMENT: str = "development"
-    SECRET_KEY: str = "super-secret-key-change-in-production-1234567890"
-    JWT_SECRET_KEY: str = ""
-    ENCRYPTION_KEY: str = ""
-    ENCRYPTION_KEY_PREVIOUS: Optional[str] = None
+    ENVIRONMENT: str = Field(
+        default_factory=lambda: os.getenv("ENVIRONMENT", os.getenv("ENV", "development"))
+    )
+    SECRET_KEY: str = Field(
+        default_factory=lambda: os.getenv(
+            "SECRET_KEY", "super-secret-key-change-in-production-1234567890"
+        )
+    )
+    JWT_SECRET_KEY: str = Field(default_factory=lambda: os.getenv("JWT_SECRET_KEY", ""))
+    ENCRYPTION_KEY: str = Field(default_factory=lambda: os.getenv("ENCRYPTION_KEY", ""))
+    ENCRYPTION_KEY_PREVIOUS: Optional[str] = Field(
+        default_factory=lambda: os.getenv("ENCRYPTION_KEY_PREVIOUS", None)
+    )
     ALGORITHM: str = "HS256"
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
-    REFRESH_TOKEN_EXPIRE_DAYS: int = 1
-    DATABASE_URL: str = "postgresql://postgres@localhost:5432/comunica_patrimonio"
-    RATE_LIMIT_MAX_ATTEMPTS: int = 10
-    RATE_LIMIT_WINDOW_MINUTES: int = 15
-    TRUSTED_PROXIES: List[str] = Field(default_factory=list)
-    COOKIE_SECURE: bool = False
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
+        default_factory=lambda: _get_int_env("ACCESS_TOKEN_EXPIRE_MINUTES", 15)
+    )
+    REFRESH_TOKEN_EXPIRE_DAYS: int = Field(
+        default_factory=lambda: _get_int_env("REFRESH_TOKEN_EXPIRE_DAYS", 1)
+    )
+    DATABASE_URL: str = Field(
+        default_factory=lambda: os.getenv(
+            "DATABASE_URL", "postgresql://postgres@localhost:5432/comunica_patrimonio"
+        )
+    )
+    RATE_LIMIT_MAX_ATTEMPTS: int = Field(
+        default_factory=lambda: _get_int_env("RATE_LIMIT_MAX_ATTEMPTS", 10)
+    )
+    RATE_LIMIT_WINDOW_MINUTES: int = Field(
+        default_factory=lambda: _get_int_env("RATE_LIMIT_WINDOW_MINUTES", 15)
+    )
+    COOKIE_SECURE: bool = Field(
+        default_factory=lambda: _get_bool_env(
+            "COOKIE_SECURE",
+            os.getenv("ENVIRONMENT", os.getenv("ENV", "development")).lower() == "production",
+        )
+    )
+    TRUSTED_PROXIES: set[str] = Field(
+        default_factory=lambda: _get_set_env(
+            "TRUSTED_PROXIES", "127.0.0.1,::1,localhost,testserver"
+        )
+    )
 
     def __init__(self, **data):
-        env = data.get("ENVIRONMENT", os.getenv("ENVIRONMENT", os.getenv("ENV", "development")))
-        secret_key = data.get(
-            "SECRET_KEY",
-            os.getenv("SECRET_KEY", "super-secret-key-change-in-production-1234567890"),
-        )
-        jwt_secret_key = data.get("JWT_SECRET_KEY", os.getenv("JWT_SECRET_KEY", ""))
-        encryption_key = data.get("ENCRYPTION_KEY", os.getenv("ENCRYPTION_KEY", ""))
-        enc_prev = data.get("ENCRYPTION_KEY_PREVIOUS", os.getenv("ENCRYPTION_KEY_PREVIOUS", None))
-        db_url = data.get(
-            "DATABASE_URL",
-            os.getenv("DATABASE_URL", "postgresql://postgres@localhost:5432/comunica_patrimonio"),
-        )
-
-        acc_exp = data.get(
-            "ACCESS_TOKEN_EXPIRE_MINUTES",
-            int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "15")),
-        )
-        ref_exp = data.get(
-            "REFRESH_TOKEN_EXPIRE_DAYS",
-            int(os.getenv("REFRESH_TOKEN_EXPIRE_DAYS", "1")),
-        )
-        rl_max = data.get(
-            "RATE_LIMIT_MAX_ATTEMPTS",
-            int(os.getenv("RATE_LIMIT_MAX_ATTEMPTS", "10")),
-        )
-        rl_win = data.get(
-            "RATE_LIMIT_WINDOW_MINUTES",
-            int(os.getenv("RATE_LIMIT_WINDOW_MINUTES", "15")),
-        )
-
-        raw_proxies = data.get("TRUSTED_PROXIES")
-        if raw_proxies is None:
-            proxies_env = os.getenv("TRUSTED_PROXIES", "")
-            trusted_proxies = [p.strip() for p in proxies_env.split(",") if p.strip()]
-        elif isinstance(raw_proxies, str):
-            trusted_proxies = [p.strip() for p in raw_proxies.split(",") if p.strip()]
-        else:
-            trusted_proxies = list(raw_proxies)
-
-        raw_cookie_sec = data.get("COOKIE_SECURE")
-        if raw_cookie_sec is None:
-            sec_env = os.getenv("COOKIE_SECURE")
-            if sec_env is not None:
-                cookie_secure = sec_env.lower() in ("true", "1", "yes")
+        if "TRUSTED_PROXIES" in data:
+            raw_proxies = data["TRUSTED_PROXIES"]
+            if isinstance(raw_proxies, str):
+                data["TRUSTED_PROXIES"] = {p.strip() for p in raw_proxies.split(",") if p.strip()}
             else:
-                cookie_secure = env.lower() == "production"
-        else:
-            cookie_secure = bool(raw_cookie_sec)
+                data["TRUSTED_PROXIES"] = set(raw_proxies)
+
+        super().__init__(**data)
+
+        if "COOKIE_SECURE" not in data and "COOKIE_SECURE" not in os.environ:
+            self.COOKIE_SECURE = self.ENVIRONMENT.lower() == "production"
 
         # Fora de produção: fallback seguro se não especificado
-        if not jwt_secret_key:
-            jwt_secret_key = secret_key
-        if not encryption_key and env.lower() != "production":
-            encryption_key = secret_key
-
-        merged_data = {
-            "PROJECT_NAME": data.get("PROJECT_NAME", "Gestão de Patrimônio e Suporte"),
-            "ENVIRONMENT": env,
-            "SECRET_KEY": secret_key,
-            "JWT_SECRET_KEY": jwt_secret_key,
-            "ENCRYPTION_KEY": encryption_key,
-            "ENCRYPTION_KEY_PREVIOUS": enc_prev,
-            "ALGORITHM": data.get("ALGORITHM", "HS256"),
-            "ACCESS_TOKEN_EXPIRE_MINUTES": acc_exp,
-            "REFRESH_TOKEN_EXPIRE_DAYS": ref_exp,
-            "DATABASE_URL": db_url,
-            "RATE_LIMIT_MAX_ATTEMPTS": rl_max,
-            "RATE_LIMIT_WINDOW_MINUTES": rl_win,
-            "TRUSTED_PROXIES": trusted_proxies,
-            "COOKIE_SECURE": cookie_secure,
-        }
-
-        super().__init__(**merged_data)
+        if not self.JWT_SECRET_KEY:
+            self.JWT_SECRET_KEY = self.SECRET_KEY
+        if not self.ENCRYPTION_KEY and self.ENVIRONMENT.lower() != "production":
+            self.ENCRYPTION_KEY = self.SECRET_KEY
 
         if self.ENVIRONMENT.lower() == "production":
             # 1. SECRET_KEY obrigatória e sem placeholder

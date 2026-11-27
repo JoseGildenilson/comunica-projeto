@@ -126,9 +126,10 @@ async def test_sort_by_allowlist_validation(client: AsyncClient, tecnico_auth):
     res_ok = await client.get("/api/v1/equipments?sort_by=patrimony_number", headers=headers)
     assert res_ok.status_code == 200
 
-    # sort_by não permitido na rota -> 422 Unprocessable Entity
+    # sort_by não permitido na rota -> 400 Bad Request (allowlist validada no repositório)
     res_bad = await client.get("/api/v1/equipments?sort_by=non_existent_column", headers=headers)
-    assert res_bad.status_code == 422
+    assert res_bad.status_code == 400
+    assert "Campo de ordenação" in res_bad.json()["detail"]
 
 
 # --- MED-05: Segregação de Tags ---

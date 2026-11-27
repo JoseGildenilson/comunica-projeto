@@ -22,9 +22,9 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
   const [description, setDescription] = useState('');
   const [brand, setBrand] = useState('');
   const [productNumber, setProductNumber] = useState('');
-  const [equipmentType, setEquipmentType] = useState('Desktop');
-  const [location, setLocation] = useState('TI');
-  const [status, setStatus] = useState('Em uso');
+  const [selectedTypeId, setSelectedTypeId] = useState<number | ''>('');
+  const [selectedLocationId, setSelectedLocationId] = useState<number | ''>('');
+  const [selectedStatusId, setSelectedStatusId] = useState<number | ''>('');
   const [windowsKey, setWindowsKey] = useState('');
   const [notes, setNotes] = useState('');
 
@@ -36,17 +36,25 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
 
   useEffect(() => {
     if (isOpen) {
-      fetchTags();
       resetForm();
+      fetchTags();
     }
   }, [isOpen]);
 
   const fetchTags = async () => {
     try {
       const allTags = await equipmentApi.getTags();
-      setTypes(allTags.filter((t) => t.category === 'tipo'));
-      setLocations(allTags.filter((t) => t.category === 'localizacao'));
-      setStatuses(allTags.filter((t) => t.category === 'situacao'));
+      const loadedTypes = allTags.filter((t) => t.category === 'tipo');
+      const loadedLocations = allTags.filter((t) => t.category === 'localizacao');
+      const loadedStatuses = allTags.filter((t) => t.category === 'situacao');
+
+      setTypes(loadedTypes);
+      setLocations(loadedLocations);
+      setStatuses(loadedStatuses);
+
+      setSelectedTypeId((prev) => (prev ? prev : loadedTypes[0]?.id || ''));
+      setSelectedLocationId((prev) => (prev ? prev : loadedLocations[0]?.id || ''));
+      setSelectedStatusId((prev) => (prev ? prev : loadedStatuses[0]?.id || ''));
     } catch (err) {
       console.error('Erro ao carregar tags:', err);
     }
@@ -59,9 +67,9 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
     setDescription('');
     setBrand('');
     setProductNumber('');
-    setEquipmentType('Desktop');
-    setLocation('TI');
-    setStatus('Em uso');
+    setSelectedTypeId('');
+    setSelectedLocationId('');
+    setSelectedStatusId('');
     setWindowsKey('');
     setNotes('');
     setError(null);
@@ -73,9 +81,9 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
     try {
       const created = await equipmentApi.createTag(category, newTagInput.value.trim());
       await fetchTags();
-      if (category === 'tipo') setEquipmentType(created.name);
-      if (category === 'localizacao') setLocation(created.name);
-      if (category === 'situacao') setStatus(created.name);
+      if (category === 'tipo') setSelectedTypeId(created.id);
+      if (category === 'localizacao') setSelectedLocationId(created.id);
+      if (category === 'situacao') setSelectedStatusId(created.id);
       setNewTagInput(null);
     } catch (err: any) {
       setError(formatApiError(err, 'Erro ao criar nova tag'));
@@ -86,31 +94,37 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
     e.preventDefault();
     setError(null);
 
-    if (!patrimonyNumber.trim() && !serialNumber.trim()) {
-      setError('Número de patrimônio ou número de série é obrigatório.');
+    // RN-REF-08: patrimony_number é obrigatório, serial_number é opcional
+    if (!patrimonyNumber.trim()) {
+      setError('Número de patrimônio é obrigatório.');
+      return;
+    }
+
+    if (!selectedTypeId || !selectedLocationId || !selectedStatusId) {
+      setError('Selecione Tipo, Localização e Situação.');
       return;
     }
 
     setLoading(true);
     try {
-      const typeMatch = types.find((t) => t.name.trim().toLowerCase() === equipmentType.trim().toLowerCase());
-      const locMatch = locations.find((l) => l.name.trim().toLowerCase() === location.trim().toLowerCase());
-      const statusMatch = statuses.find((s) => s.name.trim().toLowerCase() === status.trim().toLowerCase());
+      const typeMatch = types.find((t) => t.id === Number(selectedTypeId));
+      const locMatch = locations.find((l) => l.id === Number(selectedLocationId));
+      const statusMatch = statuses.find((s) => s.id === Number(selectedStatusId));
 
       const payload: EquipmentCreatePayload = {
         serial_number: serialNumber.trim() || null,
-        patrimony_number: (patrimonyNumber.trim() || serialNumber.trim()),
+        patrimony_number: patrimonyNumber.trim(),
         hostname: hostname.trim() || null,
         description: description.trim() || null,
         brand: brand.trim() || null,
         model: productNumber.trim() || null,
         product_number: productNumber.trim() || null,
-        equipment_type: equipmentType,
-        equipment_type_id: typeMatch?.id || 1,
-        location: location,
-        sector_id: locMatch?.id || 1,
-        status: status,
-        status_id: statusMatch?.id || 1,
+        equipment_type: typeMatch?.name,
+        equipment_type_id: Number(selectedTypeId),
+        location: locMatch?.name,
+        sector_id: Number(selectedLocationId),
+        status: statusMatch?.name,
+        status_id: Number(selectedStatusId),
         windows_product_key: windowsKey.trim() || null,
         windows_key: windowsKey.trim() || null,
         notes: notes.trim() || null,
@@ -120,7 +134,8 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
       onSuccess();
       onClose();
     } catch (err: any) {
-      setError(formatApiError(err, 'Erro ao cadastrar equipamento'));
+      const fallback = 'Erro ao cadastrar equipamento';
+      setError(err.response?.data?.detail ? formatApiError(err, fallback) : fallback);
     } finally {
       setLoading(false);
     }
@@ -163,23 +178,23 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
             
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               <div>
-                <label className="block text-[11px] font-medium text-zinc-300 mb-1">Nº de Série (SN) *</label>
+                <label className="block text-[11px] font-medium text-zinc-300 mb-1">Nº de Patrimônio *</label>
                 <input
                   type="text"
                   required
-                  value={serialNumber}
-                  onChange={(e) => setSerialNumber(e.target.value)}
-                  placeholder="ex: SN12345678"
+                  value={patrimonyNumber}
+                  onChange={(e) => setPatrimonyNumber(e.target.value)}
+                  placeholder="ex: PAT-10342"
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none font-mono placeholder:text-zinc-500"
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-zinc-300 mb-1">Nº de Patrimônio</label>
+                <label className="block text-[11px] font-medium text-zinc-300 mb-1">Nº de Série (SN)</label>
                 <input
                   type="text"
-                  value={patrimonyNumber}
-                  onChange={(e) => setPatrimonyNumber(e.target.value)}
-                  placeholder="ex: PAT-10342"
+                  value={serialNumber}
+                  onChange={(e) => setSerialNumber(e.target.value)}
+                  placeholder="ex: SN12345678"
                   className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-3 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none font-mono placeholder:text-zinc-500"
                 />
               </div>
@@ -209,7 +224,7 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-zinc-300 mb-1">Nº do Produto</label>
+                <label className="block text-[11px] font-medium text-zinc-300 mb-1">Modelo / Nº do Produto</label>
                 <input
                   type="text"
                   value={productNumber}
@@ -267,12 +282,14 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
                 ) : (
                   <div className="space-y-1.5">
                     <select
-                      value={equipmentType}
-                      onChange={(e) => setEquipmentType(e.target.value)}
+                      value={selectedTypeId}
+                      onChange={(e) => setSelectedTypeId(Number(e.target.value))}
+                      required
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none"
                     >
+                      <option value="" disabled>Selecione um tipo...</option>
                       {types.map((t) => (
-                        <option key={t.id} value={t.name}>{t.name}</option>
+                        <option key={t.id} value={t.id}>{t.name}</option>
                       ))}
                     </select>
                     <button
@@ -329,12 +346,14 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
                 ) : (
                   <div className="space-y-1.5">
                     <select
-                      value={location}
-                      onChange={(e) => setLocation(e.target.value)}
+                      value={selectedLocationId}
+                      onChange={(e) => setSelectedLocationId(Number(e.target.value))}
+                      required
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none"
                     >
+                      <option value="" disabled>Selecione um setor...</option>
                       {locations.map((l) => (
-                        <option key={l.id} value={l.name}>{l.name}</option>
+                        <option key={l.id} value={l.id}>{l.name}</option>
                       ))}
                     </select>
                     <button
@@ -391,12 +410,14 @@ export const NewEquipmentModal: React.FC<NewEquipmentModalProps> = ({ isOpen, on
                 ) : (
                   <div className="space-y-1.5">
                     <select
-                      value={status}
-                      onChange={(e) => setStatus(e.target.value)}
+                      value={selectedStatusId}
+                      onChange={(e) => setSelectedStatusId(Number(e.target.value))}
+                      required
                       className="w-full bg-zinc-900 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-100 focus:border-zinc-500 outline-none"
                     >
+                      <option value="" disabled>Selecione uma situação...</option>
                       {statuses.map((s) => (
-                        <option key={s.id} value={s.name}>{s.name}</option>
+                        <option key={s.id} value={s.id}>{s.name}</option>
                       ))}
                     </select>
                     <button

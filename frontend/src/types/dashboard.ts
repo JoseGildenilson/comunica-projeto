@@ -1,5 +1,9 @@
 export interface DashboardMetrics {
-  tickets_pending: number;
-  tickets_in_progress: number;
-  equipments_total?: number | null;
+  equipments_total: number;
+  equipments_in_maintenance: number;
+  equipments_in_use: number;
+  equipments_idle: number;
+  by_status?: Record<string, number>;
+  by_type?: Record<string, number>;
+  by_sector?: Record<string, number>;
 }

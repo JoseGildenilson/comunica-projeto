@@ -1,20 +1,22 @@
 """Caso de uso para autenticação de usuário com controle de rate limit e auditoria."""
 
-from typing import Dict, Any
 import hashlib
 import threading
+from typing import Any, Dict
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+
 from src.core.config import settings
 from src.core.security import (
-    verify_password,
+    _argon2_hasher,
     create_access_token,
     create_refresh_token,
-    _argon2_hasher,
+    verify_password,
 )
-from src.infrastructure.repositories import UserRepository, LoginAttemptRepository
+from src.infrastructure.repositories import LoginAttemptRepository, UserRepository
 
-_fallback_lock = threading.Lock()
+_rate_limit_lock = threading.Lock()
 # Hash Argon2id pré-computado para mitigação de timing attack na enumeração de usuários
 _DUMMY_ARGON2_HASH = _argon2_hasher.hash("dummy-timing-protection-password")
 
@@ -53,17 +55,33 @@ class AuthenticateUserUseCase:
         self.login_attempt_repo = LoginAttemptRepository(db)
 
     def execute(self, email: str, password: str, ip_address: str) -> Dict[str, Any]:
-        """Executa validação, rate limiting e auditoria no login com proteção contra corrida."""
-        bind = self.db.get_bind()
-        is_postgres = bind.dialect.name == "postgresql"
+        """Executa validação, rate limiting e auditoria no login com proteção contra corrida.
 
-        if is_postgres:
-            lock_id = _advisory_lock_id(f"rate_limit:{ip_address}")
-            self.db.execute(select(func.pg_advisory_xact_lock(lock_id)))
+        Em conformidade com a Constituição e RN-REF-03 / RN-REF-04:
+        - Bloqueia IP com RATE_LIMIT_MAX_ATTEMPTS falhas nos últimos RATE_LIMIT_WINDOW_MINUTES.
+        - Bloqueia conta com max(1, RATE_LIMIT_MAX_ATTEMPTS // 2) falhas no mesmo período.
+        - Protege contra corrida via pg_advisory_xact_lock ordenado (PostgreSQL) ou _rate_limit_lock (SQLite).
+        - Mitiga timing attack de enumeração de usuários com verificação contra hash Argon2id dummy.
+        """
+        is_pg = False
+        try:
+            bind = self.db.get_bind()
+            if bind is not None and bind.dialect.name == "postgresql":
+                is_pg = True
+        except Exception:
+            is_pg = False
+
+        if is_pg:
+            clean_email = (email or "").lower().strip()
+            clean_ip = (ip_address or "").strip()
+            email_lock_id = _advisory_lock_id(f"login_email:{clean_email}")
+            ip_lock_id = _advisory_lock_id(f"login_ip:{clean_ip}")
+            self.db.execute(select(func.pg_advisory_xact_lock(email_lock_id)))
+            self.db.execute(select(func.pg_advisory_xact_lock(ip_lock_id)))
             return self._execute_locked(email, password, ip_address)
-        else:
-            with _fallback_lock:
-                return self._execute_locked(email, password, ip_address)
+
+        with _rate_limit_lock:
+            return self._execute_locked(email, password, ip_address)
 
     def _execute_locked(self, email: str, password: str, ip_address: str) -> Dict[str, Any]:
         window_minutes = settings.RATE_LIMIT_WINDOW_MINUTES
@@ -77,20 +95,20 @@ class AuthenticateUserUseCase:
             raise RateLimitExceededException()
 
         # 2. Verifica taxa de tentativas malsucedidas por conta/email
+        account_limit = max(1, max_ip_attempts // 2)
         failed_email_count = self.login_attempt_repo.count_recent_failed_attempts_by_email(
             email, window_minutes=window_minutes
         )
-        if failed_email_count >= 5:
+        if failed_email_count >= account_limit:
             raise RateLimitExceededException(
                 "Acesso temporariamente bloqueado por motivos de segurança devido ao excesso de tentativas malsucedidas."
             )
 
-        # 3. Busca usuário por email (case-insensitive)
+        # 3. Busca usuário por email (case-insensitive e deleted_at IS NULL)
         user = self.user_repo.get_by_email(email)
 
         # 4. Validação de credenciais com proteção contra timing attack
         if user is None or not user.is_active or user.deleted_at is not None:
-            # Executa Argon2id contra hash dummy para manter tempo de resposta uniforme
             verify_password(password, _DUMMY_ARGON2_HASH)
             self.login_attempt_repo.record_attempt(
                 ip_address=ip_address,

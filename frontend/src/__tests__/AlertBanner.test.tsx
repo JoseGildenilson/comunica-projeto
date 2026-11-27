@@ -25,4 +25,19 @@ describe('Componente AlertBanner', () => {
     render(<AlertBanner message="Bloqueado" isRateLimit={true} />);
     expect(screen.getByRole('alert')).toHaveClass('bg-amber-950/70');
   });
+
+  it('Renderiza estilo de warning e info respeitando a prop type', () => {
+    const { rerender } = render(<AlertBanner message="Aviso" type="warning" />);
+    expect(screen.getByRole('alert')).toHaveClass('bg-amber-950/70');
+
+    rerender(<AlertBanner message="Informação" type="info" />);
+    expect(screen.getByRole('alert')).toHaveClass('bg-blue-950/70');
+  });
+
+  it('Renderiza com segurança objetos ou arrays de erro sem quebrar o React', () => {
+    const pydanticError = [{ loc: ['body', 'email'], msg: 'value is not a valid email address' }];
+    render(<AlertBanner message={pydanticError as any} />);
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+    expect(screen.getByText(/value is not a valid email address/)).toBeInTheDocument();
+  });
 });

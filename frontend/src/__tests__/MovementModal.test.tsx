@@ -104,10 +104,9 @@ describe('Componente MovementModal', () => {
       />
     );
 
-    // Usar getAllByDisplayValue para selecionar o select de destino (segundo elemento)
-    const elements = screen.getAllByDisplayValue('TI');
-    const selectElement = elements.find((el) => el.tagName === 'SELECT')!;
-    fireEvent.change(selectElement, { target: { value: 'Comunicação' } });
+    // Selecionar o select de destino (options contêm os nomes e valores são os IDs)
+    const selectElement = screen.getByRole('combobox');
+    fireEvent.change(selectElement, { target: { value: 2 } });
 
     const notesInput = screen.getByPlaceholderText(/Equipamento transferido para o estúdio 2/i);
     fireEvent.change(notesInput, { target: { value: 'Transferência de setor' } });
@@ -117,8 +116,7 @@ describe('Componente MovementModal', () => {
 
     await waitFor(() => {
       expect(equipmentApi.recordMovement).toHaveBeenCalledWith(1, expect.objectContaining({
-        origin_location: 'TI',
-        destination_location: 'Comunicação',
+        destination_sector_id: 2,
         notes: 'Transferência de setor',
       }));
       expect(onSuccess).toHaveBeenCalled();

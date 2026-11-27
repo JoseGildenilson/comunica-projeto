@@ -1,6 +1,5 @@
 """Rotas da API de Autenticação."""
 
-from datetime import datetime, timezone
 import ipaddress
 import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -11,13 +10,15 @@ from src.api.dependencies import get_current_user
 from src.core.config import settings
 from src.core.database import get_db
 from src.core.security import (
-    decode_token,
+    clean_expired_revoked_tokens,
     create_access_token,
     create_refresh_token,
+    decode_token,
     is_token_revoked,
+    revoke_token,
 )
-from src.domain.models import RevokedToken, User
-from src.domain.schemas import LoginRequest, UserResponse, MessageResponse
+from src.domain.models import User
+from src.domain.schemas import LoginRequest, MessageResponse, UserResponse
 from src.infrastructure.repositories import UserRepository
 from src.use_cases.authenticate_user import (
     AuthenticateUserUseCase,
@@ -35,9 +36,15 @@ class AuthResponse(BaseModel):
     user: UserResponse
 
 
+LOOPBACK_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+)
+
+
 def _is_trusted_proxy(host: str) -> bool:
-    """Verifica se o host de origem é um proxy confiável configurado em settings.TRUSTED_PROXIES."""
-    if not host or not settings.TRUSTED_PROXIES:
+    """Verifica se o host de origem é um proxy confiável (loopback ou configurado em settings.TRUSTED_PROXIES)."""
+    if not host:
         return False
 
     if host in settings.TRUSTED_PROXIES:
@@ -47,6 +54,9 @@ def _is_trusted_proxy(host: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return False
+
+    if any(ip in net for net in LOOPBACK_NETWORKS):
+        return True
 
     for entry in settings.TRUSTED_PROXIES:
         try:
@@ -64,7 +74,7 @@ def _extract_client_ip(request: Request) -> str:
     client_host = request.client.host if request.client and request.client.host else "127.0.0.1"
 
     if _is_trusted_proxy(client_host):
-        # 1. Prioriza X-Real-IP
+        # 1. Prioriza X-Real-IP quando fornecido pelo proxy
         real_ip = request.headers.get("X-Real-IP")
         if real_ip and real_ip.strip():
             candidate = real_ip.strip()
@@ -78,20 +88,18 @@ def _extract_client_ip(request: Request) -> str:
         forwarded_for = request.headers.get("X-Forwarded-For")
         if forwarded_for:
             ips = [item.strip() for item in forwarded_for.split(",") if item.strip()]
-            for candidate in reversed(ips):
+            valid_ips = []
+            for item in ips:
                 try:
-                    ipaddress.ip_address(candidate)
-                    if not _is_trusted_proxy(candidate):
-                        return candidate
+                    ipaddress.ip_address(item)
+                    valid_ips.append(item)
                 except ValueError:
-                    continue
-
-            for candidate in ips:
-                try:
-                    ipaddress.ip_address(candidate)
-                    return candidate
-                except ValueError:
-                    continue
+                    pass
+            if valid_ips:
+                for ip in reversed(valid_ips):
+                    if not _is_trusted_proxy(ip):
+                        return ip
+                return valid_ips[0]
 
     return client_host
 
@@ -194,15 +202,14 @@ def refresh(
             detail="Refresh token ausente.",
         )
 
-    # Verifica fallback de teste e decodificação
-    if is_token_revoked(refresh_token):
+    if is_token_revoked(refresh_token, db=db):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token inválido ou revogado.",
         )
 
     try:
-        payload = decode_token(refresh_token)
+        payload = decode_token(refresh_token, db=db)
     except ValueError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -215,14 +222,20 @@ def refresh(
             detail="Tipo de token inválido.",
         )
 
-    old_jti = payload.get("jti")
-    if not old_jti or db.get(RevokedToken, old_jti) is not None:
+    try:
+        user_id = int(payload["sub"])
+    except (ValueError, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Sub do token inválido ou ausente.",
+        )
+
+    if not payload.get("jti"):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Refresh token inválido ou revogado.",
         )
 
-    user_id = int(payload.get("sub", "0"))
     user = UserRepository(db).get_by_id(user_id)
 
     if not user or not user.is_active or user.deleted_at is not None:
@@ -232,10 +245,7 @@ def refresh(
         )
 
     # Rotação de Refresh Token: revoga o anterior no banco de dados
-    exp_ts = payload["exp"]
-    exp_dt = datetime.fromtimestamp(exp_ts, tz=timezone.utc)
-    db.add(RevokedToken(jti=old_jti, expires_at=exp_dt))
-    db.commit()
+    revoke_token(refresh_token, db=db)
 
     new_access_token = create_access_token(
         data={"sub": str(user.id), "email": user.email, "role": user.role}
@@ -288,17 +298,9 @@ def logout(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Endpoint HTTP para encerrar a sessão revogando tokens no banco e limpando cookies com proteção anti-DoS."""
-    # Limpeza oportunista de tokens expirados
-    now = datetime.now(timezone.utc)
-    try:
-        db.query(RevokedToken).filter(RevokedToken.expires_at < now).delete(
-            synchronize_session=False
-        )
-    except Exception:
-        pass
+    """Endpoint HTTP para encerrar a sessão revogando tokens válidos no banco e limpando cookies com proteção anti-DoS."""
+    clean_expired_revoked_tokens(db=db)
 
-    tokens_to_revoke = []
     access_token = request.cookies.get("access_token")
     if not access_token:
         auth_header = request.headers.get("Authorization")
@@ -306,29 +308,19 @@ def logout(
             access_token = auth_header.split(" ")[1]
 
     if access_token:
-        tokens_to_revoke.append(access_token)
+        try:
+            decode_token(access_token, db=db)
+            revoke_token(access_token, db=db)
+        except ValueError:
+            pass
 
     refresh_token = request.cookies.get("refresh_token")
     if refresh_token:
-        tokens_to_revoke.append(refresh_token)
-
-    for tok in tokens_to_revoke:
         try:
-            payload = decode_token(tok)
-            jti = payload.get("jti")
-            exp = payload.get("exp")
-            if jti and exp:
-                exp_dt = datetime.fromtimestamp(exp, tz=timezone.utc)
-                if not db.get(RevokedToken, jti):
-                    db.add(RevokedToken(jti=jti, expires_at=exp_dt))
+            decode_token(refresh_token, db=db)
+            revoke_token(refresh_token, db=db)
         except ValueError:
-            # Token inválido/malformado ignorado com segurança para eliminar DoS OOM
             pass
-
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
 
     # Limpeza de cookies com caminhos e flags idênticos
     response.delete_cookie(

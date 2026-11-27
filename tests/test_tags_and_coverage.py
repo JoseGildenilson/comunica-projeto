@@ -82,23 +82,35 @@ async def test_equipment_tags_api_full_lifecycle(
     assert res_dup.status_code == 400
 
     # 4. Atualização de tag existente
-    res_update = await client.put(f"/api/v1/equipments/tags/{tag_id}", json={
-        "name": "Tablet Corporativo",
-    })
+    res_update = await client.put(
+        f"/api/v1/equipments/tags/{tag_id}",
+        params={"category": "tipo"},
+        json={"name": "Tablet Corporativo"},
+    )
     assert res_update.status_code == 200
     assert res_update.json()["name"] == "Tablet Corporativo"
 
     # Atualização para tag inexistente -> 404
-    res_upd_404 = await client.put("/api/v1/equipments/tags/99999", json={"name": "X"})
+    res_upd_404 = await client.put(
+        "/api/v1/equipments/tags/99999",
+        params={"category": "tipo"},
+        json={"name": "X"},
+    )
     assert res_upd_404.status_code == 404
 
     # 5. Exclusão de tag existente
-    res_del = await client.delete(f"/api/v1/equipments/tags/{tag_id}")
+    res_del = await client.delete(
+        f"/api/v1/equipments/tags/{tag_id}",
+        params={"category": "tipo"},
+    )
     assert res_del.status_code == 200
     assert "excluída com sucesso" in res_del.json()["message"]
 
     # Exclusão de tag inexistente -> 404
-    res_del_404 = await client.delete("/api/v1/equipments/tags/99999")
+    res_del_404 = await client.delete(
+        "/api/v1/equipments/tags/99999",
+        params={"category": "tipo"},
+    )
     assert res_del_404.status_code == 404
 
 
@@ -271,13 +283,17 @@ async def test_catalog_and_equipment_api_error_branches(
 
     res_upd_tag_dup = await client.put(
         f"/api/v1/equipments/tags/{other_tag_id}",
+        params={"category": "tipo"},
         json={"name": test_catalogs["type"].name},
     )
     assert res_upd_tag_dup.status_code == 400
     assert "já está cadastrado" in res_upd_tag_dup.json()["detail"]
 
     # 4. DELETE /api/v1/equipments/tags/{id} quando a tag está em uso -> 400
-    res_del_tag_in_use = await client.delete(f"/api/v1/equipments/tags/{test_catalogs['type'].id}")
+    res_del_tag_in_use = await client.delete(
+        f"/api/v1/equipments/tags/{test_catalogs['type'].id}",
+        params={"category": "tipo"},
+    )
     assert res_del_tag_in_use.status_code == 400
     assert "Não é possível excluir" in res_del_tag_in_use.json()["detail"]
 
@@ -505,7 +521,9 @@ def test_use_cases_exception_rollback_all_handlers(test_catalogs):
     mock_db_upd_maint = MagicMock()
     mock_db_upd_maint.commit.side_effect = RuntimeError("DB Fail")
     mock_maint_repo.get_by_id.return_value = open_maint
-    uc_upd_maint = MaintenancesUseCase(mock_db_upd_maint, maint_repo=mock_maint_repo, cat_repo=mock_cat)
+    uc_upd_maint = MaintenancesUseCase(
+        mock_db_upd_maint, eq_repo=mock_eq_repo, maint_repo=mock_maint_repo, cat_repo=mock_cat
+    )
 
     with pytest.raises(RuntimeError):
         uc_upd_maint.update_maintenance(1, 10, EquipmentMaintenanceUpdate(description="Nova desc"))

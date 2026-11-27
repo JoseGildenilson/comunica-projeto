@@ -5,7 +5,7 @@ O controle de transação é feito no nível do caso de uso ou rota HTTP.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Type, TypeVar, Literal
+from typing import Type, TypeVar
 from sqlalchemy import select, update, func, or_, desc, asc
 from sqlalchemy.orm import Session, selectinload
 from src.domain.models import (
@@ -20,18 +20,6 @@ from src.domain.models import (
     EquipmentMaintenance,
 )
 
-EquipmentSortBy = Literal[
-    "created_at", "updated_at", "patrimony_number", "serial_number", "brand", "model", "hostname"
-]
-ALLOWED_SORT_COLUMNS = {
-    "created_at": Equipment.created_at,
-    "updated_at": Equipment.updated_at,
-    "patrimony_number": Equipment.patrimony_number,
-    "serial_number": Equipment.serial_number,
-    "brand": Equipment.brand,
-    "model": Equipment.model,
-    "hostname": Equipment.hostname,
-}
 MAX_LIST_FILTER_ITEMS = 100
 
 
@@ -133,10 +121,11 @@ class DashboardRepository:
         )
         by_sector = dict(self.db.execute(sector_stmt).all())
 
-        # Contagens rápidas
-        equipments_in_maintenance = by_status.get("Em manutenção", 0)
-        equipments_in_use = by_status.get("Em uso", 0)
-        equipments_idle = by_status.get("Ocioso", 0)
+        # Contagens rápidas (case-insensitive)
+        by_status_lower = {k.strip().lower(): v for k, v in by_status.items() if k}
+        equipments_in_maintenance = by_status_lower.get("em manutenção", 0)
+        equipments_in_use = by_status_lower.get("em uso", 0)
+        equipments_idle = by_status_lower.get("ocioso", 0)
 
         return {
             "equipments_total": equipments_total,
@@ -230,8 +219,47 @@ class LoginAttemptRepository:
 class EquipmentRepository:
     """Repositório de persistência e consulta da entidade Equipment."""
 
+    ALLOWED_SORT_FIELDS = {
+        "created_at",
+        "updated_at",
+        "patrimony_number",
+        "serial_number",
+        "model",
+        "brand",
+        "hostname",
+        "equipment_type",
+        "sector",
+        "last_maintenance_at",
+    }
+
     def __init__(self, db: Session):
         self.db = db
+
+    def _apply_sorting(self, query, sort_by: str, sort_dir: str):
+        """Aplica ordenação através de allowlist explícita prevenindo HTTP 500 e injeção."""
+        if sort_by not in self.ALLOWED_SORT_FIELDS:
+            raise ValueError(
+                f"Campo de ordenação '{sort_by}' inválido. Campos permitidos: {', '.join(sorted(self.ALLOWED_SORT_FIELDS))}."
+            )
+
+        is_asc = sort_dir.lower() == "asc"
+        if sort_by == "equipment_type":
+            query = query.outerjoin(EquipmentType, Equipment.equipment_type_id == EquipmentType.id)
+            col = EquipmentType.name
+        elif sort_by == "sector":
+            query = query.outerjoin(Sector, Equipment.sector_id == Sector.id)
+            col = Sector.name
+        elif sort_by == "last_maintenance_at":
+            col = (
+                select(func.max(EquipmentMaintenance.started_at))
+                .where(EquipmentMaintenance.equipment_id == Equipment.id)
+                .scalar_subquery()
+            )
+        else:
+            col = getattr(Equipment, sort_by)
+
+        order_expr = asc(col) if is_asc else desc(col)
+        return query.order_by(order_expr)
 
     def get_by_id(self, equipment_id: int, include_deleted: bool = False) -> Equipment | None:
         """Busca equipamento por ID com relacionamentos carregados."""
@@ -385,6 +413,7 @@ class EquipmentRepository:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         include_deleted: bool = False,
     ):
@@ -392,6 +421,7 @@ class EquipmentRepository:
             selectinload(Equipment.equipment_type),
             selectinload(Equipment.sector),
             selectinload(Equipment.status),
+            selectinload(Equipment.maintenances),
         )
 
         if not include_deleted:
@@ -455,6 +485,12 @@ class EquipmentRepository:
                 )
             )
 
+        models = normalize_str_list(model)
+        if models:
+            query = query.where(
+                or_(*[Equipment.model.ilike(f"%{escape_like(m)}%", escape="\\") for m in models])
+            )
+
         if search and search.strip():
             pat = f"%{escape_like(search.strip())}%"
             query = query.where(
@@ -481,24 +517,20 @@ class EquipmentRepository:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
         include_deleted: bool = False,
     ) -> tuple[list[Equipment], int]:
         """Retorna equipamentos paginados e filtrados com contagem total."""
-        if sort_by not in ALLOWED_SORT_COLUMNS:
-            raise ValueError(
-                f"Campo de ordenação '{sort_by}' inválido. Permitidos: {', '.join(sorted(ALLOWED_SORT_COLUMNS.keys()))}."
-            )
-        sort_column = ALLOWED_SORT_COLUMNS[sort_by]
-
         query = self._build_filter_query(
             equipment_type_ids=equipment_type_ids,
             sector_ids=sector_ids,
             status_ids=status_ids,
             patrimony_number=patrimony_number,
             serial_number=serial_number,
+            model=model,
             search=search,
             include_deleted=include_deleted,
         )
@@ -506,10 +538,7 @@ class EquipmentRepository:
         count_stmt = select(func.count()).select_from(query.subquery())
         total = self.db.execute(count_stmt).scalar() or 0
 
-        if sort_dir.lower() == "asc":
-            query = query.order_by(asc(sort_column))
-        else:
-            query = query.order_by(desc(sort_column))
+        query = self._apply_sorting(query, sort_by=sort_by, sort_dir=sort_dir)
 
         offset = (page - 1) * limit
         query = query.offset(offset).limit(limit)
@@ -524,24 +553,20 @@ class EquipmentRepository:
         status_ids: list[int] | int | None = None,
         patrimony_number: list[str] | str | None = None,
         serial_number: list[str] | str | None = None,
+        model: list[str] | str | None = None,
         search: str | None = None,
         sort_by: str = "created_at",
         sort_dir: str = "desc",
         include_deleted: bool = False,
     ) -> list[Equipment]:
         """Retorna todos os equipamentos filtrados sem paginação com relacionamentos e manutenções."""
-        if sort_by not in ALLOWED_SORT_COLUMNS:
-            raise ValueError(
-                f"Campo de ordenação '{sort_by}' inválido. Permitidos: {', '.join(sorted(ALLOWED_SORT_COLUMNS.keys()))}."
-            )
-        sort_column = ALLOWED_SORT_COLUMNS[sort_by]
-
         query = self._build_filter_query(
             equipment_type_ids=equipment_type_ids,
             sector_ids=sector_ids,
             status_ids=status_ids,
             patrimony_number=patrimony_number,
             serial_number=serial_number,
+            model=model,
             search=search,
             include_deleted=include_deleted,
         ).options(
@@ -551,10 +576,7 @@ class EquipmentRepository:
             selectinload(Equipment.movements),
         )
 
-        if sort_dir.lower() == "asc":
-            query = query.order_by(asc(sort_column))
-        else:
-            query = query.order_by(desc(sort_column))
+        query = self._apply_sorting(query, sort_by=sort_by, sort_dir=sort_dir)
 
         return list(self.db.execute(query).scalars().all())
 

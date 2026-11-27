@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { SideMenu } from '../components/SideMenu';
 import { AlertBanner } from '../components/AlertBanner';
+import { formatApiError } from '../utils/errorUtils';
 import {
   importApi,
   SpreadsheetImportPreviewResponse,
@@ -43,10 +44,10 @@ export const ImportPage: React.FC = () => {
       const data = await importApi.previewSpreadsheet(selectedFile);
       setPreviewData(data);
     } catch (err: any) {
-      const msg =
-        err?.response?.data?.detail ||
-        err?.message ||
-        'Não foi possível ler a planilha. Verifique o formato do arquivo.';
+      const msg = formatApiError(
+        err,
+        'Não foi possível ler a planilha. Verifique o formato do arquivo.'
+      );
       setErrorMessage(msg);
       setPreviewData(null);
     } finally {
@@ -81,10 +82,10 @@ export const ImportPage: React.FC = () => {
       const result = await importApi.executeImport(file);
       setImportResult(result);
     } catch (err: any) {
-      const msg =
-        err?.response?.data?.detail ||
-        err?.message ||
-        'Erro ao processar importação no banco de dados.';
+      const msg = formatApiError(
+        err,
+        'Erro ao processar importação no banco de dados.'
+      );
       setErrorMessage(msg);
     } finally {
       setLoadingExecute(false);
@@ -250,7 +251,7 @@ export const ImportPage: React.FC = () => {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".xlsx,.xls,.csv"
+                accept=".xlsx,.csv"
                 className="hidden"
                 data-testid="spreadsheet-file-input"
                 onChange={(e) => {
@@ -286,7 +287,7 @@ export const ImportPage: React.FC = () => {
                     </span>{' '}
                     <span className="text-sm text-[#9E9E9E]">ou arraste-o até aqui</span>
                   </div>
-                  <p className="text-xs text-[#757575] font-mono">Formatos aceitos: .xlsx, .xls, .csv</p>
+                  <p className="text-xs text-[#757575] font-mono">Formatos aceitos: .xlsx, .csv</p>
                 </div>
               )}
             </div>

@@ -1,37 +1,26 @@
-import axios from 'axios';
+import { apiClient } from './client';
 import { LoginRequest, TokenResponse, User, MessageResponse } from '../types/auth';
-import { applyCsrfInterceptor } from './axiosClient';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || '';
-
-export const api = axios.create({
-  baseURL: `${API_BASE_URL}/api/v1/auth`,
-  withCredentials: true, // Garante que Cookies HttpOnly sejam gravados e enviados automaticamente
-  headers: {
-    'Content-Type': 'application/json',
-  },
-});
-
-applyCsrfInterceptor(api);
+export const api = apiClient;
 
 export const authApi = {
   login: async (credentials: LoginRequest): Promise<TokenResponse> => {
-    const response = await api.post<TokenResponse>('/login', credentials);
+    const response = await apiClient.post<TokenResponse>('/auth/login', credentials);
     return response.data;
   },
 
   refresh: async (): Promise<TokenResponse> => {
-    const response = await api.post<TokenResponse>('/refresh');
+    const response = await apiClient.post<TokenResponse>('/auth/refresh');
     return response.data;
   },
 
   logout: async (): Promise<MessageResponse> => {
-    const response = await api.post<MessageResponse>('/logout');
+    const response = await apiClient.post<MessageResponse>('/auth/logout');
     return response.data;
   },
 
   getMe: async (): Promise<User> => {
-    const response = await api.get<User>('/me');
+    const response = await apiClient.get<User>('/auth/me');
     return response.data;
   },
 };

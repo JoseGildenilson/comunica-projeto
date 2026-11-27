@@ -24,39 +24,53 @@ MAX_UPLOAD_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
 CHUNK_SIZE = 64 * 1024  # 64 KB
 
 
-async def _read_upload_file_bounded(
+def _validate_and_read_file(
     file: UploadFile, max_size: int = MAX_UPLOAD_SIZE_BYTES
-) -> bytes:
-    """Lê UploadFile em chunks com limite defensivo de tamanho."""
+) -> tuple[bytes, str]:
+    """Valida nome, formato e lê UploadFile em chunks com limite defensivo de tamanho."""
+    filename = file.filename or ""
+    if not filename.strip():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Nome do arquivo inválido ou ausente.",
+        )
+
+    if filename.lower().endswith(".xls"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Formato .xls binário não é suportado. Salve o arquivo no formato .xlsx ou .csv antes de importar.",
+        )
+
     chunks: list[bytes] = []
     total_size = 0
     while True:
-        chunk = await file.read(CHUNK_SIZE)
+        chunk = file.file.read(CHUNK_SIZE)
         if not chunk:
             break
         total_size += len(chunk)
         if total_size > max_size:
             raise HTTPException(
                 status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                detail=f"Arquivo excede o tamanho máximo permitido de {max_size // (1024 * 1024)} MB.",
+                detail=f"O arquivo enviado excede o tamanho máximo permitido de {max_size // (1024 * 1024)} MB.",
             )
         chunks.append(chunk)
-    return b"".join(chunks)
+    return b"".join(chunks), filename
 
 
 @router.post("/preview", response_model=SpreadsheetImportPreviewResponse)
-async def preview_spreadsheet(
+def preview_spreadsheet(
     file: UploadFile = File(..., description="Arquivo de planilha (.xlsx ou .csv)"),
     current_user: User = Depends(require_tecnico_role),
 ):
     """
     Gera uma pré-visualização dos dados contidos na planilha enviada (Role: Técnico).
+    Executado no threadpool do FastAPI para não bloquear o event loop.
     Não realiza persistência no banco de dados.
     """
-    content = await _read_upload_file_bounded(file)
+    content, filename = _validate_and_read_file(file)
     try:
         use_case = PreviewSpreadsheetUseCase()
-        return use_case.execute(content, file.filename or "")
+        return use_case.execute(content, filename)
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -71,21 +85,22 @@ async def preview_spreadsheet(
 
 
 @router.post("/execute", response_model=SpreadsheetImportResultResponse)
-async def execute_spreadsheet_import(
+def execute_spreadsheet_import(
     file: UploadFile = File(..., description="Arquivo de planilha (.xlsx ou .csv)"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_tecnico_role),
 ):
     """
     Executa a importação transacional dos dados da planilha no banco de dados (Role: Técnico).
+    Executado no threadpool do FastAPI para não bloquear o event loop.
     Cria novos equipamentos, atualiza os existentes (upsert), registra manutenções e cadastra tags dinâmicas.
     """
-    content = await _read_upload_file_bounded(file)
+    content, filename = _validate_and_read_file(file)
     try:
         use_case = ExecuteSpreadsheetImportUseCase(db)
         return use_case.execute(
             content,
-            file.filename or "",
+            filename,
             performed_by_user_id=current_user.id,
         )
     except ValueError as exc:
