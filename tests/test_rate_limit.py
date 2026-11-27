@@ -120,3 +120,25 @@ def test_authenticate_user_bind_exception():
         use_case.execute("bind_fail@empresa.com", "any_password", "127.0.0.1")
     except Exception:
         pass
+
+
+def test_authenticate_user_non_postgres_dialect_uses_thread_lock():
+    """Valida branch não-PostgreSQL (fallback para thread lock) mesmo executando sob PostgreSQL."""
+    from unittest.mock import MagicMock
+    from src.use_cases.authenticate_user import AuthenticateUserUseCase
+
+    mock_db = MagicMock()
+    mock_db.get_bind.return_value.dialect.name = "sqlite"
+    use_case = AuthenticateUserUseCase(mock_db)
+    use_case.login_attempt_repo = MagicMock()
+    use_case.login_attempt_repo.count_recent_failed_attempts.return_value = 0
+    use_case.login_attempt_repo.count_recent_failed_attempts_by_email.return_value = 0
+    use_case.user_repo = MagicMock()
+    use_case.user_repo.get_by_email.return_value = None
+
+    try:
+        use_case.execute("sqlite_lock@empresa.com", "any_password", "127.0.0.1")
+    except Exception:
+        pass
+
+    assert not mock_db.execute.called

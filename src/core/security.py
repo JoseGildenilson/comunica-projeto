@@ -69,9 +69,7 @@ def revoke_token(token: str, db: Session | None = None) -> None:
         days=settings.REFRESH_TOKEN_EXPIRE_DAYS or 1
     )
     try:
-        unverified = jwt.decode(
-            clean_tok, options={"verify_signature": False, "verify_exp": False}
-        )
+        unverified = jwt.decode(clean_tok, options={"verify_signature": False, "verify_exp": False})
         if "jti" in unverified:
             jti = str(unverified["jti"])
         if "exp" in unverified and isinstance(unverified["exp"], (int, float)):
@@ -149,17 +147,13 @@ def is_token_revoked(token: str, db: Session | None = None) -> bool:
 
     jti = clean_tok
     try:
-        unverified = jwt.decode(
-            clean_tok, options={"verify_signature": False, "verify_exp": False}
-        )
+        unverified = jwt.decode(clean_tok, options={"verify_signature": False, "verify_exp": False})
         if "jti" in unverified:
             jti = str(unverified["jti"])
             if jti in _revoked_tokens:
                 return True
     except Exception:
         pass
-
-    return False
 
     return False
 
@@ -210,9 +204,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     return False
 
 
-def create_token(
-    data: Dict[str, Any], expires_delta: timedelta, token_type: str = "access"
-) -> str:
+def create_token(data: Dict[str, Any], expires_delta: timedelta, token_type: str = "access") -> str:
     """Cria um token JWT (access ou refresh) utilizando a biblioteca PyJWT com claim jti."""
     to_encode = data.copy()
     now = datetime.now(timezone.utc)

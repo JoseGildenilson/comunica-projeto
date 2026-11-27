@@ -639,3 +639,90 @@ def test_movements_integrity_error_and_deleted_sector(db_session: Session, test_
                     EquipmentMovementUpdate(notes="Teste erro de integridade"),
                 )
 
+    # update_movement em equipamento inexistente
+    with pytest.raises(KeyError, match="não foi encontrado ou está inativo"):
+        movements_uc.update_movement(
+            999999,
+            mov.id,
+            EquipmentMovementUpdate(notes="Equipamento ausente"),
+        )
+
+    # update_movement com setor de origem inativo/deletado
+    with pytest.raises(ValueError, match="Setor de origem.*não encontrado ou está inativo"):
+        movements_uc.update_movement(
+            eq.id,
+            mov.id,
+            EquipmentMovementUpdate(origin_sector_id=deleted_sector.id),
+        )
+
+
+def test_update_equipment_and_schema_coverage_branches(
+    db_session: Session, test_catalogs, create_test_user
+):
+    """Cobre branches residuais de validação de patrimônio e atualização de setor com usuário válido."""
+    # Schema validate_patrimony_str com None
+    schema_none = EquipmentUpdate(patrimony_number=None)
+    assert schema_none.patrimony_number is None
+
+    user = create_test_user(email="user_valid_cov@empresa.com", role="tecnico")
+    use_case = UpdateEquipmentUseCase(db_session)
+    eq = Equipment(
+        patrimony_number="PAT-COV-BRANCH",
+        equipment_type_id=test_catalogs["type"].id,
+        sector_id=test_catalogs["sector_ti"].id,
+        status_id=test_catalogs["status_em_uso"].id,
+    )
+    db_session.add(eq)
+    db_session.commit()
+
+    # Atualização de setor informando usuário ativo válido
+    updated = use_case.execute(
+        eq.id,
+        EquipmentUpdate(sector_id=test_catalogs["sector_com"].id),
+        performed_by_user_id=user.id,
+    )
+    assert updated.sector_id == test_catalogs["sector_com"].id
+
+    # Atualização mantendo o mesmo número de patrimônio (case-insensitive)
+    same_pat = use_case.execute(
+        eq.id,
+        EquipmentUpdate(patrimony_number="pat-cov-branch"),
+        performed_by_user_id=user.id,
+    )
+    assert same_pat.patrimony_number == "PAT-COV-BRANCH"
+
+    # Defesa em profundidade: patrimônio somente espaços bypassando validação Pydantic
+    blank_payload = EquipmentUpdate.model_construct(
+        patrimony_number="   ",
+        _fields_set={"patrimony_number"},
+    )
+    with pytest.raises(ValueError, match="Número de patrimônio não pode ser vazio"):
+        use_case.execute(eq.id, blank_payload, performed_by_user_id=user.id)
+
+    # Cobertura de started_at naive em complete_maintenance (independente de dialeto PostgreSQL/SQLite)
+    from src.domain.models import EquipmentMaintenance
+    from src.domain.schemas import EquipmentMaintenanceComplete
+
+    maint_uc = MaintenancesUseCase(db_session)
+    maint = EquipmentMaintenance(
+        equipment_id=eq.id,
+        maintenance_type_id=test_catalogs["maint_prev"].id,
+        performed_by_user_id=user.id,
+        description="Manutenção teste naive",
+        started_at=datetime(2025, 1, 1, 10, 0, 0, tzinfo=timezone.utc),
+    )
+    db_session.add(maint)
+    db_session.flush()
+    maint.started_at = datetime(2025, 1, 1, 10, 0, 0)  # naive datetime
+    with patch.object(maint_uc.maint_repo, "get_by_id", return_value=maint):
+        done_maint = maint_uc.complete_maintenance(
+            eq.id,
+            maint.id,
+            EquipmentMaintenanceComplete(
+                new_status_id=test_catalogs["status_em_uso"].id,
+                completed_at=datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc),
+            ),
+        )
+    assert done_maint.completed_at is not None
+
+

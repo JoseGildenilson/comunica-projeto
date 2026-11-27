@@ -452,13 +452,23 @@ class EquipmentRepository:
         patrimonies = normalize_str_list(patrimony_number)
         if patrimonies:
             query = query.where(
-                or_(*[Equipment.patrimony_number.ilike(f"%{escape_like(p)}%", escape="\\") for p in patrimonies])
+                or_(
+                    *[
+                        Equipment.patrimony_number.ilike(f"%{escape_like(p)}%", escape="\\")
+                        for p in patrimonies
+                    ]
+                )
             )
 
         serials = normalize_str_list(serial_number)
         if serials:
             query = query.where(
-                or_(*[Equipment.serial_number.ilike(f"%{escape_like(s)}%", escape="\\") for s in serials])
+                or_(
+                    *[
+                        Equipment.serial_number.ilike(f"%{escape_like(s)}%", escape="\\")
+                        for s in serials
+                    ]
+                )
             )
 
         models = normalize_str_list(model)

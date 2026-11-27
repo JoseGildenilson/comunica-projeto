@@ -494,12 +494,23 @@ class UpdateEquipmentUseCase:
 
             # Validação do usuário responsável pela auditoria
             if performed_by_user_id is not None:
-                u = self.db.query(User).filter(User.id == performed_by_user_id, User.deleted_at.is_(None)).first()
+                u = (
+                    self.db.query(User)
+                    .filter(User.id == performed_by_user_id, User.deleted_at.is_(None))
+                    .first()
+                )
                 if not u:
-                    raise ValueError(f"Usuário ID {performed_by_user_id} não encontrado ou está inativo.")
+                    raise ValueError(
+                        f"Usuário ID {performed_by_user_id} não encontrado ou está inativo."
+                    )
                 user_id_to_use = performed_by_user_id
             else:
-                fallback_user = self.db.query(User).filter(User.deleted_at.is_(None)).order_by(User.id.asc()).first()
+                fallback_user = (
+                    self.db.query(User)
+                    .filter(User.deleted_at.is_(None))
+                    .order_by(User.id.asc())
+                    .first()
+                )
                 if not fallback_user:
                     raise ValueError("Não há usuário ativo no sistema para auditar a movimentação.")
                 user_id_to_use = fallback_user.id
@@ -515,7 +526,9 @@ class UpdateEquipmentUseCase:
             )
             self.db.add(movement)
             self.db.flush()
-            MovementsUseCase(self.db, eq_repo=self.eq_repo, cat_repo=self.cat_repo)._recalculate_chain(equipment.id)
+            MovementsUseCase(
+                self.db, eq_repo=self.eq_repo, cat_repo=self.cat_repo
+            )._recalculate_chain(equipment.id)
 
         if (
             "status_id" in fields_set
@@ -535,10 +548,7 @@ class UpdateEquipmentUseCase:
             equipment.status_id = data.status_id
 
         # Validações de unicidade permanente
-        if (
-            "patrimony_number" in fields_set
-            and data.patrimony_number is not None
-        ):
+        if "patrimony_number" in fields_set and data.patrimony_number is not None:
             clean_pat = data.patrimony_number.strip()
             if not clean_pat:
                 raise ValueError("Número de patrimônio não pode ser vazio.")
@@ -632,7 +642,9 @@ class UpdateEquipmentUseCase:
             return equipment
         except StaleDataError as e:
             self.db.rollback()
-            raise ConflictError("O equipamento foi modificado concorrentemente por outro usuário.") from e
+            raise ConflictError(
+                "O equipamento foi modificado concorrentemente por outro usuário."
+            ) from e
         except IntegrityError as e:
             self.db.rollback()
             raise ConflictError("Conflito de unicidade ao atualizar equipamento.") from e
@@ -781,10 +793,14 @@ class MovementsUseCase:
         # Valida se os setores existem e estão ativos
         origin = self.cat_repo.get_by_id(Sector, data.origin_sector_id)
         if not origin or origin.deleted_at is not None:
-            raise ValueError(f"Setor de origem ID {data.origin_sector_id} não encontrado ou está inativo.")
+            raise ValueError(
+                f"Setor de origem ID {data.origin_sector_id} não encontrado ou está inativo."
+            )
         dest = self.cat_repo.get_by_id(Sector, data.destination_sector_id)
         if not dest or dest.deleted_at is not None:
-            raise ValueError(f"Setor de destino ID {data.destination_sector_id} não encontrado ou está inativo.")
+            raise ValueError(
+                f"Setor de destino ID {data.destination_sector_id} não encontrado ou está inativo."
+            )
 
         movement = EquipmentMovement(
             equipment_id=equipment_id,
@@ -827,18 +843,30 @@ class MovementsUseCase:
             )
 
         # Valida setores e datas antes de qualquer mutação no objeto
-        target_origin_id = data.origin_sector_id if data.origin_sector_id is not None else movement.origin_sector_id
-        target_dest_id = data.destination_sector_id if data.destination_sector_id is not None else movement.destination_sector_id
+        target_origin_id = (
+            data.origin_sector_id
+            if data.origin_sector_id is not None
+            else movement.origin_sector_id
+        )
+        target_dest_id = (
+            data.destination_sector_id
+            if data.destination_sector_id is not None
+            else movement.destination_sector_id
+        )
 
         if data.origin_sector_id is not None:
             origin = self.cat_repo.get_by_id(Sector, data.origin_sector_id)
             if not origin or origin.deleted_at is not None:
-                raise ValueError(f"Setor de origem ID {data.origin_sector_id} não encontrado ou está inativo.")
+                raise ValueError(
+                    f"Setor de origem ID {data.origin_sector_id} não encontrado ou está inativo."
+                )
 
         if data.destination_sector_id is not None:
             dest = self.cat_repo.get_by_id(Sector, data.destination_sector_id)
             if not dest or dest.deleted_at is not None:
-                raise ValueError(f"Setor de destino ID {data.destination_sector_id} não encontrado ou está inativo.")
+                raise ValueError(
+                    f"Setor de destino ID {data.destination_sector_id} não encontrado ou está inativo."
+                )
 
         if target_origin_id == target_dest_id:
             raise ValueError("O setor de origem deve ser diferente do setor de destino.")
@@ -941,7 +969,9 @@ class MaintenancesUseCase:
             return maintenance
         except IntegrityError as e:
             self.db.rollback()
-            raise ConflictError("Já existe uma manutenção em andamento para este equipamento.") from e
+            raise ConflictError(
+                "Já existe uma manutenção em andamento para este equipamento."
+            ) from e
         except Exception:
             self.db.rollback()
             raise

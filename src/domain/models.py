@@ -74,9 +74,7 @@ class EquipmentType(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_equipment_types_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_equipment_types_name_lower", func.lower(name), unique=True),)
 
 
 class Sector(Base):
@@ -97,9 +95,7 @@ class Sector(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_sectors_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_sectors_name_lower", func.lower(name), unique=True),)
 
 
 class EquipmentStatus(Base):
@@ -120,9 +116,7 @@ class EquipmentStatus(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_equipment_statuses_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_equipment_statuses_name_lower", func.lower(name), unique=True),)
 
 
 class MaintenanceType(Base):
@@ -143,9 +137,7 @@ class MaintenanceType(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_maintenance_types_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_maintenance_types_name_lower", func.lower(name), unique=True),)
 
 
 class User(Base):
@@ -210,9 +202,7 @@ class RevokedToken(Base):
         nullable=False,
     )
 
-    __table_args__ = (
-        Index("ix_revoked_tokens_jti_expires_at", "jti", "expires_at"),
-    )
+    __table_args__ = (Index("ix_revoked_tokens_jti_expires_at", "jti", "expires_at"),)
 
 
 class Equipment(Base):

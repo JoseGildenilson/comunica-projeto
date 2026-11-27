@@ -177,17 +177,13 @@ class ExecuteSpreadsheetImportUseCase:
                         f"Conflito de unicidade: Hostname '{hostname}' já está em uso pelo equipamento ativo ID {other.id}."
                     )
             if ip_address:
-                other = self.equipment_repo.get_active_by_ip(
-                    ip_address, exclude_id=target_eq_id
-                )
+                other = self.equipment_repo.get_active_by_ip(ip_address, exclude_id=target_eq_id)
                 if other:
                     raise ValueError(
                         f"Conflito de unicidade: Endereço IP '{ip_address}' já está em uso pelo equipamento ativo ID {other.id}."
                     )
             if mac_address:
-                other = self.equipment_repo.get_active_by_mac(
-                    mac_address, exclude_id=target_eq_id
-                )
+                other = self.equipment_repo.get_active_by_mac(mac_address, exclude_id=target_eq_id)
                 if other:
                     raise ValueError(
                         f"Conflito de unicidade: Endereço MAC '{mac_address}' já está em uso pelo equipamento ativo ID {other.id}."
@@ -266,13 +262,11 @@ class ExecuteSpreadsheetImportUseCase:
                                 self.equipment_repo.restore(equipment)
 
                             target_host = row.hostname or equipment.hostname
-                            target_ip = (
-                                cleaned_ip
-                                or (str(equipment.ip_address) if equipment.ip_address else None)
+                            target_ip = cleaned_ip or (
+                                str(equipment.ip_address) if equipment.ip_address else None
                             )
-                            target_mac = (
-                                clean_mac
-                                or (str(equipment.mac_address) if equipment.mac_address else None)
+                            target_mac = clean_mac or (
+                                str(equipment.mac_address) if equipment.mac_address else None
                             )
                             target_printer = row.printer_identifier or equipment.printer_identifier
                             target_serial = (
@@ -385,9 +379,7 @@ class ExecuteSpreadsheetImportUseCase:
                         self.db.flush()
                 except (ValueError, SQLAlchemyError) as row_exc:
                     raw_msg = str(row_exc)
-                    clean_msg = (
-                        raw_msg.split("[SQL:")[0].strip() if "[SQL:" in raw_msg else raw_msg
-                    )
+                    clean_msg = raw_msg.split("[SQL:")[0].strip() if "[SQL:" in raw_msg else raw_msg
                     errors.append(f"Linha {row.row_number}: {clean_msg}")
                     continue
 

@@ -577,6 +577,17 @@ def test_security_db_session_and_error_handling(monkeypatch, db_session):
     # Restaura monkeypatch para executar testes em memória / SQLite
     monkeypatch.undo()
 
+    # 6b. Cobertura explícita de fallback SQLite/em-memória (independente do banco da suíte)
+    mock_sqlite_engine = MagicMock()
+    mock_sqlite_engine.dialect.name = "sqlite"
+    monkeypatch.setattr("src.core.database.engine", mock_sqlite_engine)
+    assert _get_db_session(None) == (None, False)
+    sec._revoked_tokens.discard("mem-only-fallback-token")
+    revoke_token("mem-only-fallback-token")
+    assert is_token_revoked("mem-only-fallback-token") is True
+    sec._revoked_tokens.discard("mem-only-fallback-token")
+    monkeypatch.undo()
+
     # 7. revoke_token com token sem exp e token sem jti
     import jwt
     from src.core.config import settings
