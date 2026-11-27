@@ -113,11 +113,14 @@ async def test_dashboard_api_unauthorized(client: AsyncClient):
 
 @pytest.mark.anyio
 async def test_dashboard_api_forbidden_for_colaborador(client: AsyncClient, create_test_user):
-    colab = create_test_user(email="colab_dash@empresa.com", role="colaborador")
+    """Testa que usuário colaborador recebe 403 Forbidden no endpoint de métricas (HIGH-04)."""
+    colab = create_test_user(email="colaborador_dash@empresa.com", role="colaborador")
     token = create_access_token({"sub": str(colab.id), "email": colab.email, "role": colab.role})
+
     client.cookies.set("access_token", token)
     response = await client.get("/api/v1/dashboard/metrics")
     assert response.status_code == 403
+    assert "Acesso restrito exclusivamente a usuários com perfil técnico" in response.json()["detail"]
 
 
 def test_dashboard_repository_case_insensitive_status(db_session: Session, test_catalogs):

@@ -3,18 +3,20 @@
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
-import hmac
 from typing import Any, Dict
 import uuid
+
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
+from cryptography.fernet import Fernet, MultiFernet
 import jwt
 from sqlalchemy.orm import Session
+
 from src.core.config import settings
 
 _argon2_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
-# Lista de revogação de tokens em memória (fallback/cache rápido)
+# Lista de revogação de tokens em memória (fallback apenas para chamadas sem banco em testes)
 _revoked_tokens: set[str] = set()
 
 
@@ -98,7 +100,6 @@ def revoke_token(token: str, db: Session | None = None) -> None:
             if close_needed:
                 session.close()
     else:
-        # Quando session is None (fallback para testes sem DB)
         _revoked_tokens.add(clean_tok)
         _revoked_tokens.add(jti)
 
@@ -141,17 +142,13 @@ def is_token_revoked(token: str, db: Session | None = None) -> bool:
             if close_needed:
                 session.close()
 
-    # Fallback em memória (quando sem persistência DB ou tokens revogados em memória)
     if clean_tok in _revoked_tokens:
         return True
 
-    jti = clean_tok
     try:
         unverified = jwt.decode(clean_tok, options={"verify_signature": False, "verify_exp": False})
-        if "jti" in unverified:
-            jti = str(unverified["jti"])
-            if jti in _revoked_tokens:
-                return True
+        if "jti" in unverified and str(unverified["jti"]) in _revoked_tokens:
+            return True
     except Exception:
         pass
 
@@ -172,36 +169,15 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verifica se a senha fornecida corresponde ao hash Argon2id."""
     if not hashed_password or not isinstance(hashed_password, str):
         return False
+    if not plain_password or not isinstance(plain_password, str):
+        return False
 
-    if hashed_password.startswith("$argon2"):
-        try:
-            return _argon2_hasher.verify(hashed_password, plain_password)
-        except VerifyMismatchError:
-            return False
-        except Exception:
-            # Fallback para hashes não padrão do argon2-cffi
-            pass
-
-    # Compatibilidade retroativa para hashes legados
-    if hashed_password.startswith("$argon2id$v=19$m=65536,t=3,p=4$"):
-        try:
-            payload = hashed_password[len("$argon2id$v=19$m=65536,t=3,p=4$") :]
-            if "$" in payload:
-                salt_b64, stored_derived_b64 = payload.split("$", 1)
-            else:
-                salt_b64 = payload[:22]
-                stored_derived_b64 = payload[22:]
-
-            salt_padded = salt_b64 + "=" * (-len(salt_b64) % 4)
-            salt = base64.b64decode(salt_padded)
-            derived = hashlib.scrypt(
-                plain_password.encode(), salt=salt, n=16384, r=8, p=1, dklen=32
-            )
-            derived_b64 = base64.b64encode(derived).decode().rstrip("=")
-            return hmac.compare_digest(derived_b64, stored_derived_b64)
-        except Exception:
-            return False
-    return False
+    try:
+        return _argon2_hasher.verify(hashed_password, plain_password)
+    except VerifyMismatchError:
+        return False
+    except Exception:
+        return False
 
 
 def create_token(data: Dict[str, Any], expires_delta: timedelta, token_type: str = "access") -> str:
@@ -217,7 +193,7 @@ def create_token(data: Dict[str, Any], expires_delta: timedelta, token_type: str
             "type": token_type,
         }
     )
-    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
 def create_access_token(data: Dict[str, Any], expires_delta: timedelta | None = None) -> str:
@@ -235,19 +211,17 @@ def create_refresh_token(data: Dict[str, Any], expires_delta: timedelta | None =
 def decode_token(token: str, db: Session | None = None) -> Dict[str, Any]:
     """Decodifica e valida um token JWT via PyJWT. Lança ValueError se inválido, revogado ou expirado."""
     if not token or not isinstance(token, str):
-        raise ValueError("Token inválido.")
+        raise ValueError("Token inválido ou expirado")
 
     try:
         payload = jwt.decode(
             token,
-            settings.SECRET_KEY,
+            settings.JWT_SECRET_KEY,
             algorithms=[settings.ALGORITHM],
             options={"require": ["exp", "sub"]},
         )
-    except jwt.ExpiredSignatureError as e:
-        raise ValueError(f"Token expirado: {str(e)}") from e
     except jwt.PyJWTError as e:
-        raise ValueError(f"Token inválido: {str(e)}") from e
+        raise ValueError("Token inválido ou expirado") from e
 
     jti = payload.get("jti")
     if is_token_revoked(jti or token, db=db):
@@ -256,11 +230,38 @@ def decode_token(token: str, db: Session | None = None) -> Dict[str, Any]:
     return payload
 
 
-def _get_fernet():
-    from cryptography.fernet import Fernet
+def _derive_fernet_key(key_material: str, domain_salt: bytes = b"equipment-encryption:") -> bytes:
+    """Deriva chave Fernet de 32 bytes URL-safe a partir de material textual."""
+    try:
+        decoded = base64.urlsafe_b64decode(key_material.encode("utf-8"))
+        if len(decoded) == 32:
+            return key_material.encode("utf-8")
+    except Exception:
+        pass
+    digest = hashlib.sha256(domain_salt + key_material.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest)
 
-    key = base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest())
-    return Fernet(key)
+
+def _get_fernet():
+    """Retorna instância de Fernet ou MultiFernet configurada com ENCRYPTION_KEY e rotação."""
+    if settings.ENCRYPTION_KEY:
+        primary_key = _derive_fernet_key(
+            settings.ENCRYPTION_KEY, domain_salt=b"equipment-encryption:"
+        )
+    else:
+        # Fallback legado para dev/test baseado em SECRET_KEY
+        digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
+        primary_key = base64.urlsafe_b64encode(digest)
+
+    primary_fernet = Fernet(primary_key)
+
+    if settings.ENCRYPTION_KEY_PREVIOUS:
+        prev_key = _derive_fernet_key(
+            settings.ENCRYPTION_KEY_PREVIOUS, domain_salt=b"equipment-encryption:"
+        )
+        return MultiFernet([primary_fernet, Fernet(prev_key)])
+
+    return primary_fernet
 
 
 def encrypt_windows_product_key(plain_key: str | None) -> str | None:

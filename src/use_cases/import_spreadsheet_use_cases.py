@@ -13,6 +13,8 @@ from src.domain.models import (
     EquipmentStatus,
     MaintenanceType,
     EquipmentMaintenance,
+    EquipmentMovement,
+    User,
 )
 from src.domain.schemas import (
     SpreadsheetImportPreviewResponse,
@@ -24,8 +26,9 @@ from src.infrastructure.repositories import (
     EquipmentRepository,
     CatalogsRepository,
     EquipmentMaintenanceRepository,
+    EquipmentMovementRepository,
 )
-from src.infrastructure.spreadsheet_parser import parse_spreadsheet
+from src.infrastructure.spreadsheet_parser import _validate_mac_address, parse_spreadsheet
 
 
 def _is_masked_windows_key(key: str | None) -> bool:
@@ -34,20 +37,6 @@ def _is_masked_windows_key(key: str | None) -> bool:
         return False
     chars = [c for c in str(key).strip() if c not in " -_"]
     return bool(chars) and all(c in "•*" for c in chars)
-
-
-def _validate_mac_address(mac: str | None) -> str | None:
-    """Valida se o endereço MAC segue o formato IEEE 802."""
-    if mac is None:
-        return None
-    clean = str(mac).strip()
-    if not clean:
-        return None
-    if not re.match(r"^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$", clean):
-        raise ValueError(
-            f"Endereço MAC inválido: '{clean}'. Formato esperado padrão IEEE 802 (ex: AA:BB:CC:DD:EE:FF)."
-        )
-    return clean
 
 
 class PreviewSpreadsheetUseCase:
@@ -99,9 +88,15 @@ class ExecuteSpreadsheetImportUseCase:
         self.equipment_repo = EquipmentRepository(db)
         self.cat_repo = CatalogsRepository(db)
         self.maintenance_repo = EquipmentMaintenanceRepository(db)
+        self.movement_repo = EquipmentMovementRepository(db)
 
-    def execute(self, file_bytes: bytes, filename: str) -> SpreadsheetImportResultResponse:
-        parsed = parse_spreadsheet(file_bytes, filename)
+    def execute(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        performed_by_user_id: int | None = None,
+    ) -> SpreadsheetImportResultResponse:
+        parsed = parse_spreadsheet(file_bytes, filename, validate_mac=False)
 
         if not parsed.rows:
             return SpreadsheetImportResultResponse(
@@ -257,8 +252,15 @@ class ExecuteSpreadsheetImportUseCase:
                                     f"no equipamento '{equipment.patrimony_number}', colidindo com '{row.patrimony_number}'."
                                 )
 
-                            # Atualiza registro existente (restaura bem soft-deleted se necessário)
+                            # Atualiza registro existente (restaura bem soft-deleted validando conflitos)
                             if equipment.deleted_at is not None:
+                                rest_conflicts = self.equipment_repo.check_restoration_conflicts(
+                                    equipment
+                                )
+                                if rest_conflicts:
+                                    raise ValueError(
+                                        f"Conflito ao restaurar equipamento ID {equipment.id} na importação: {'; '.join(rest_conflicts)}"
+                                    )
                                 self.equipment_repo.restore(equipment)
 
                             target_host = row.hostname or equipment.hostname
@@ -281,6 +283,26 @@ class ExecuteSpreadsheetImportUseCase:
                                 target_printer,
                                 target_serial,
                             )
+
+                            # Trilha de auditoria caso o setor seja alterado no upsert
+                            old_sector_id = equipment.sector_id
+                            new_sector_id = sector.id
+                            if old_sector_id != new_sector_id:
+                                actor_id = performed_by_user_id
+                                if actor_id is None:
+                                    actor_id = self.db.execute(
+                                        select(User.id).order_by(User.id).limit(1)
+                                    ).scalar()
+                                if actor_id is not None:
+                                    movement = EquipmentMovement(
+                                        equipment_id=equipment.id,
+                                        origin_sector_id=old_sector_id,
+                                        destination_sector_id=new_sector_id,
+                                        movement_date=datetime.now(timezone.utc),
+                                        performed_by_user_id=actor_id,
+                                        notes="Movimentação registrada automaticamente via importação de planilha (upsert).",
+                                    )
+                                    self.movement_repo.create(movement)
 
                             equipment.equipment_type_id = eq_type.id
                             equipment.sector_id = sector.id

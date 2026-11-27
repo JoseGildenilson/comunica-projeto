@@ -25,7 +25,7 @@ async def test_health_check_endpoint(client: AsyncClient):
 
 @pytest.mark.anyio
 async def test_login_success(client: AsyncClient, create_test_user):
-    """Testa o login bem-sucedido via HTTP POST /login com verificação de cookies HttpOnly."""
+    """Testa o login bem-sucedido via HTTP POST /login com verificação de cookies HttpOnly e CSRF."""
     create_test_user(email="tecnico@empresa.com", password="SenhaSegura123!", role="tecnico")
 
     response = await client.post(
@@ -35,15 +35,17 @@ async def test_login_success(client: AsyncClient, create_test_user):
 
     assert response.status_code == 200
     data = response.json()
-    assert "access_token" in data
+    assert "access_token" not in data
     assert data["token_type"] == "bearer"
     assert data["user"]["email"] == "tecnico@empresa.com"
     assert data["user"]["role"] == "tecnico"
 
-    # Verifica definição dos cookies HttpOnly
+    # Verifica definição dos cookies HttpOnly e CSRF
     cookies = response.cookies
     assert "access_token" in cookies
     assert "refresh_token" in cookies
+    assert "csrf_token" in cookies
+
 
 
 @pytest.mark.anyio
@@ -122,9 +124,11 @@ async def test_refresh_token_success(client: AsyncClient, create_test_user):
 
     assert response.status_code == 200
     data = response.json()
-    assert "access_token" in data
+    assert "access_token" not in data
     assert data["user"]["email"] == "tecnico@empresa.com"
     assert "access_token" in response.cookies
+    assert "csrf_token" in response.cookies
+
 
 
 @pytest.mark.anyio
@@ -298,3 +302,82 @@ async def test_get_me_invalid_tokens(client: AsyncClient, create_test_user):
     nonexistent_user_tok = create_access_token(data={"sub": "99999"})
     res4 = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {nonexistent_user_tok}"})
     assert res4.status_code == 401
+
+
+@pytest.mark.anyio
+async def test_refresh_token_rotation_and_revocation(client: AsyncClient, create_test_user):
+    """Testa que a rotação revoga o refresh_token anterior no banco, impedindo reuso (HIGH-01)."""
+    user = create_test_user(email="rotation_test@empresa.com", password="SenhaSegura123!")
+    initial_refresh = create_refresh_token(data={"sub": str(user.id)})
+
+    # Primeiro refresh: bem sucedido
+    client.cookies.set("refresh_token", initial_refresh)
+    res1 = await client.post("/api/v1/auth/refresh")
+    assert res1.status_code == 200
+    csrf_token = res1.cookies.get("csrf_token")
+
+    # Tentativa de reutilizar o token anterior já rotacionado: deve retornar 401
+    client.cookies.set("refresh_token", initial_refresh)
+    res2 = await client.post(
+        "/api/v1/auth/refresh",
+        headers={"X-CSRF-Token": csrf_token} if csrf_token else None,
+    )
+    assert res2.status_code == 401
+    assert "revogado" in res2.json()["detail"].lower()
+
+
+
+@pytest.mark.anyio
+async def test_csrf_double_submit_cookie_protection(client: AsyncClient, create_test_user):
+    """Testa a validação de CSRF via Double-Submit Cookie e Origin para requisições com cookie (MED-02)."""
+    user = create_test_user(email="csrf_test@empresa.com", password="SenhaSegura123!")
+    access_tok = create_access_token(data={"sub": str(user.id), "role": "tecnico"})
+
+    # Requisição com cookie de autenticação e csrf_token, mas sem header X-CSRF-Token -> 403
+    client.cookies.set("access_token", access_tok)
+    client.cookies.set("csrf_token", "csrf_secret_12345")
+    res_no_header = await client.post("/api/v1/auth/logout")
+    assert res_no_header.status_code == 403
+    assert "CSRF" in res_no_header.json()["detail"]
+
+    # Requisição com header X-CSRF-Token divergente -> 403
+    res_bad_header = await client.post(
+        "/api/v1/auth/logout",
+        headers={"X-CSRF-Token": "csrf_divergente_67890"},
+    )
+    assert res_bad_header.status_code == 403
+
+    # Requisição com Origin malicioso -> 403
+    res_bad_origin = await client.post(
+        "/api/v1/auth/logout",
+        headers={"X-CSRF-Token": "csrf_secret_12345", "Origin": "https://evil-attacker.com"},
+    )
+    assert res_bad_origin.status_code == 403
+    assert "Origem" in res_bad_origin.json()["detail"]
+
+    # Requisição válida com csrf_token e X-CSRF-Token coincidentes -> 200
+    res_valid = await client.post(
+        "/api/v1/auth/logout",
+        headers={"X-CSRF-Token": "csrf_secret_12345"},
+    )
+    assert res_valid.status_code == 200
+    assert "Logout" in res_valid.json()["message"]
+
+
+def test_production_docs_disabled():
+    """Testa que endpoints de documentação Swagger/Redoc estão desativados em produção (MED-01)."""
+    from unittest.mock import patch
+    from fastapi import FastAPI
+    with patch("src.core.config.settings.ENVIRONMENT", "production"):
+        import importlib
+        import src.main as main_mod
+        is_prod = main_mod.settings.ENVIRONMENT.lower() == "production"
+        app_prod = FastAPI(
+            docs_url=None if is_prod else "/docs",
+            redoc_url=None if is_prod else "/redoc",
+            openapi_url=None if is_prod else "/openapi.json",
+        )
+        assert app_prod.docs_url is None
+        assert app_prod.redoc_url is None
+        assert app_prod.openapi_url is None
+

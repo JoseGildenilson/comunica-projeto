@@ -4,10 +4,21 @@ import csv
 import io
 import re
 import unicodedata
+import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 import openpyxl
+
+MAX_IMPORT_ROWS = 10_000
+MAX_UNCOMPRESSED_ZIP_SIZE = 50 * 1024 * 1024  # 50 MB
+MAX_COMPRESSION_RATIO = 100.0
+MAX_STRING_FIELD_LENGTH = 255
+MAX_TEXT_FIELD_LENGTH = 2000
+
+MAC_REGEX = re.compile(
+    r"^([0-9A-Fa-f]{2}[:-]){5}([0-9A-Fa-f]{2})$|^([0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4}\.[0-9A-Fa-f]{4})$"
+)
 
 
 @dataclass
@@ -148,12 +159,32 @@ def _map_headers(raw_headers: list[Any]) -> dict[str, int]:
     return mapping
 
 
-def _clean_str(value: Any) -> str | None:
-    """Limpa e formata um valor string, retornando None se vazio."""
+def _clean_str(value: Any, max_length: int = MAX_STRING_FIELD_LENGTH) -> str | None:
+    """Limpa e formata um valor string, validando comprimento máximo e retornando None se vazio."""
     if value is None:
         return None
     val_str = str(value).strip()
-    return val_str if val_str else None
+    if not val_str:
+        return None
+    if len(val_str) > max_length:
+        raise ValueError(
+            f"Valor excede o limite máximo permitido de {max_length} caracteres: '{val_str[:30]}...'"
+        )
+    return val_str
+
+
+def _validate_mac_address(mac: str | None) -> str | None:
+    """Valida formato de endereço MAC (IEEE 802) caso fornecido."""
+    if not mac:
+        return None
+    clean_mac = str(mac).strip()
+    if not clean_mac:
+        return None
+    if not MAC_REGEX.match(clean_mac):
+        raise ValueError(
+            f"Endereço MAC inválido: '{clean_mac}'. Formato esperado: 'XX:XX:XX:XX:XX:XX' ou 'XXXX.XXXX.XXXX'."
+        )
+    return clean_mac
 
 
 def _parse_datetime(value: Any) -> datetime | None:
@@ -189,9 +220,15 @@ def _parse_datetime(value: Any) -> datetime | None:
     return None
 
 
-def parse_spreadsheet(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
+def parse_spreadsheet(
+    file_bytes: bytes,
+    filename: str,
+    *,
+    validate_mac: bool = True,
+) -> ParsedSpreadsheet:
     """
-    Lê o conteúdo de um arquivo (.xlsx, .xls ou .csv) e retorna as linhas estruturadas.
+    Lê o conteúdo de um arquivo (.xlsx ou .csv) e retorna as linhas estruturadas.
+    Rejeita explicitamente formatos legados binários (.xls) e formatos com macros (.xlsm/.xltm/.xlam/.xlsb).
     Lança ValueError caso o arquivo seja inválido ou não contenha dados.
     """
     if not file_bytes:
@@ -203,110 +240,170 @@ def parse_spreadsheet(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
         raise ValueError(
             "Formato .xls binário não é suportado. Salve o arquivo no formato .xlsx ou .csv antes de importar."
         )
-    elif lower_filename.endswith((".xlsx", ".xlsm", ".xltx", ".xltm")):
-        return _parse_excel(file_bytes, filename)
+    elif lower_filename.endswith(".xlsx"):
+        return _parse_excel(file_bytes, filename, validate_mac=validate_mac)
     elif lower_filename.endswith(".csv"):
-        return _parse_csv(file_bytes, filename)
+        return _parse_csv(file_bytes, filename, validate_mac=validate_mac)
+    elif lower_filename.endswith((".xlsm", ".xltm", ".xlam", ".xlsb", ".xltx")):
+        raise ValueError(
+            f"Formato de arquivo com potencial de execução de macros ou não suportado '{filename}'. Aceito apenas .xlsx ou .csv."
+        )
     else:
         raise ValueError(
             f"Formato de arquivo não suportado para '{filename}'. Use arquivos .xlsx ou .csv."
         )
 
 
-def _parse_excel(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
-    """Faz o parsing de um arquivo Excel via openpyxl."""
+def _validate_zip_bomb(file_bytes: bytes) -> None:
+    """Valida integridade do arquivo zip/xlsx para prevenir ataques Zip Bomb."""
+    if not file_bytes.startswith(b"PK\x03\x04"):
+        raise ValueError("Não foi possível abrir o arquivo Excel: formato inválido ou corrompido.")
+
     try:
-        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True)
-    except Exception as exc:
+        with zipfile.ZipFile(io.BytesIO(file_bytes)) as zf:
+            total_uncompressed = 0
+            compressed_total = max(len(file_bytes), 1)
+
+            for info in zf.infolist():
+                total_uncompressed += info.file_size
+                if total_uncompressed > MAX_UNCOMPRESSED_ZIP_SIZE:
+                    raise ValueError(
+                        f"Tamanho descomprimido excede o limite de segurança de {MAX_UNCOMPRESSED_ZIP_SIZE // (1024 * 1024)} MB (Zip Bomb detectado)."
+                    )
+
+            ratio = total_uncompressed / compressed_total
+            if ratio > MAX_COMPRESSION_RATIO:
+                raise ValueError(
+                    f"Razão de compressão suspeita ({ratio:.1f}x excedendo o limite de {int(MAX_COMPRESSION_RATIO)}x). Arquivo rejeitado."
+                )
+    except zipfile.BadZipFile as exc:
         raise ValueError(f"Não foi possível abrir o arquivo Excel: {str(exc)}") from exc
 
-    if not wb.sheetnames:
-        raise ValueError("A planilha Excel não contém abas.")
 
-    target_sheet_name = wb.sheetnames[0]
-    for s_name in wb.sheetnames:
-        norm_s = _normalize_header(s_name)
-        if "patrimonio" in norm_s or "ativo" in norm_s or "equipamento" in norm_s:
-            target_sheet_name = s_name
-            break
+def _build_parsed_row(
+    row_idx: int,
+    row_values: list[Any] | tuple[Any, ...],
+    header_mapping: dict[str, int],
+    *,
+    validate_mac: bool,
+) -> ParsedSpreadsheetRow:
+    """Extrai, sanitiza e constrói uma linha estruturada a partir dos valores brutos."""
 
-    sheet = wb[target_sheet_name]
-    rows_iter = sheet.iter_rows(values_only=True)
+    def get_val(field: str) -> Any:
+        idx = header_mapping.get(field)
+        if idx is not None and idx < len(row_values):
+            return row_values[idx]
+        return None
 
-    try:
-        first_row = next(rows_iter)
-    except StopIteration:
-        raise ValueError(f"A aba '{target_sheet_name}' está vazia.")
+    eq_type = _clean_str(get_val("equipment_type"), 100) or "OUTROS"
+    loc = _clean_str(get_val("location"), 100) or "GERAL"
+    status = _clean_str(get_val("status"), 100) or "Em uso"
+    raw_desc = _clean_str(get_val("description"), MAX_TEXT_FIELD_LENGTH)
+    desc = raw_desc or eq_type
+    has_real_desc = raw_desc is not None
+    pat = _clean_str(get_val("patrimony_number"), 255)
+    ser = _clean_str(get_val("serial_number"), 255)
+    brand = _clean_str(get_val("brand"), 255)
+    host = _clean_str(get_val("hostname"), 255)
+    model = _clean_str(get_val("model"), 255)
+    ip_addr = _clean_str(get_val("ip_address"), 45)
+    raw_mac = _clean_str(get_val("mac_address"), 45)
+    mac_addr = _validate_mac_address(raw_mac) if validate_mac else raw_mac
+    printer_id = _clean_str(get_val("printer_identifier"), 255)
+    win_key = _clean_str(get_val("windows_key"), 255)
+    last_maint = _parse_datetime(get_val("last_maintenance_at"))
+    hist_mov = _clean_str(get_val("hist_mov"), MAX_TEXT_FIELD_LENGTH)
+    notes = _clean_str(get_val("notes"), MAX_TEXT_FIELD_LENGTH)
 
-    raw_headers = list(first_row)
-    header_mapping = _map_headers(raw_headers)
-
-    headers_display = [str(h).strip() for h in raw_headers if h is not None and str(h).strip()]
-    parsed_rows: list[ParsedSpreadsheetRow] = []
-
-    for row_idx, row_values in enumerate(rows_iter, start=2):
-        if not any(v is not None and str(v).strip() for v in row_values):
-            continue
-
-        def get_val(field: str) -> Any:
-            idx = header_mapping.get(field)
-            if idx is not None and idx < len(row_values):
-                return row_values[idx]
-            return None
-
-        eq_type = _clean_str(get_val("equipment_type")) or "OUTROS"
-        loc = _clean_str(get_val("location")) or "GERAL"
-        status = _clean_str(get_val("status")) or "Em uso"
-        raw_desc = _clean_str(get_val("description"))
-        desc = raw_desc or eq_type
-        has_real_desc = raw_desc is not None
-        pat = _clean_str(get_val("patrimony_number"))
-        ser = _clean_str(get_val("serial_number"))
-        brand = _clean_str(get_val("brand"))
-        host = _clean_str(get_val("hostname"))
-        model = _clean_str(get_val("model"))
-        ip_addr = _clean_str(get_val("ip_address"))
-        mac_addr = _clean_str(get_val("mac_address"))
-        printer_id = _clean_str(get_val("printer_identifier"))
-        win_key = _clean_str(get_val("windows_key"))
-        last_maint = _parse_datetime(get_val("last_maintenance_at"))
-        hist_mov = _clean_str(get_val("hist_mov"))
-        notes = _clean_str(get_val("notes"))
-
-        parsed_rows.append(
-            ParsedSpreadsheetRow(
-                row_number=row_idx,
-                equipment_type=eq_type,
-                location=loc,
-                status=status,
-                description=desc,
-                patrimony_number=pat,
-                serial_number=ser,
-                brand=brand,
-                hostname=host,
-                model=model,
-                product_number=model,
-                ip_address=ip_addr,
-                mac_address=mac_addr,
-                printer_identifier=printer_id,
-                windows_key=win_key,
-                last_maintenance_at=last_maint,
-                hist_mov=hist_mov,
-                notes=notes,
-                has_real_description=has_real_desc,
-            )
-        )
-
-    return ParsedSpreadsheet(
-        filename=filename,
-        detected_sheet=target_sheet_name,
-        headers=headers_display,
-        rows=parsed_rows,
+    return ParsedSpreadsheetRow(
+        row_number=row_idx,
+        equipment_type=eq_type,
+        location=loc,
+        status=status,
+        description=desc,
+        patrimony_number=pat,
+        serial_number=ser,
+        brand=brand,
+        hostname=host,
+        model=model,
+        product_number=model,
+        ip_address=ip_addr,
+        mac_address=mac_addr,
+        printer_identifier=printer_id,
+        windows_key=win_key,
+        last_maintenance_at=last_maint,
+        hist_mov=hist_mov,
+        notes=notes,
+        has_real_description=has_real_desc,
     )
 
 
-def _parse_csv(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
-    """Faz o parsing de um arquivo CSV com detecção de encoding e delimitador."""
+def _parse_excel(
+    file_bytes: bytes, filename: str, *, validate_mac: bool = True
+) -> ParsedSpreadsheet:
+    """Faz o parsing seguro de um arquivo Excel via openpyxl (read_only=True, data_only=True)."""
+    _validate_zip_bomb(file_bytes)
+
+    wb = None
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(file_bytes), read_only=True, data_only=True)
+
+        if not wb.sheetnames:
+            raise ValueError("A planilha Excel não contém abas.")
+
+        target_sheet_name = wb.sheetnames[0]
+        for s_name in wb.sheetnames:
+            norm_s = _normalize_header(s_name)
+            if "patrimonio" in norm_s or "ativo" in norm_s or "equipamento" in norm_s:
+                target_sheet_name = s_name
+                break
+
+        sheet = wb[target_sheet_name]
+        rows_iter = sheet.iter_rows(values_only=True)
+
+        try:
+            first_row = next(rows_iter)
+        except StopIteration:
+            raise ValueError(f"A aba '{target_sheet_name}' está vazia.")
+
+        raw_headers = list(first_row)
+        header_mapping = _map_headers(raw_headers)
+
+        headers_display = [str(h).strip() for h in raw_headers if h is not None and str(h).strip()]
+        parsed_rows: list[ParsedSpreadsheetRow] = []
+
+        processed_rows = 0
+        for row_idx, row_values in enumerate(rows_iter, start=2):
+            if not any(v is not None and str(v).strip() for v in row_values):
+                continue
+
+            processed_rows += 1
+            if processed_rows > MAX_IMPORT_ROWS:
+                raise ValueError(
+                    f"A planilha excede o limite máximo permitido de {MAX_IMPORT_ROWS:,} linhas processadas."
+                )
+
+            parsed_rows.append(
+                _build_parsed_row(row_idx, row_values, header_mapping, validate_mac=validate_mac)
+            )
+
+        return ParsedSpreadsheet(
+            filename=filename,
+            detected_sheet=target_sheet_name,
+            headers=headers_display,
+            rows=parsed_rows,
+        )
+    except Exception as exc:
+        if isinstance(exc, ValueError):
+            raise
+        raise ValueError(f"Não foi possível abrir o arquivo Excel: {str(exc)}") from exc
+    finally:
+        if wb is not None and hasattr(wb, "close"):
+            wb.close()
+
+
+def _parse_csv(file_bytes: bytes, filename: str, *, validate_mac: bool = True) -> ParsedSpreadsheet:
+    """Faz o parsing de um arquivo CSV com detecção de encoding, delimitador e suporte a células multilinhas."""
     content_str: str | None = None
     for enc in ["utf-8-sig", "utf-8", "latin-1", "cp1252"]:
         try:
@@ -342,57 +439,19 @@ def _parse_csv(file_bytes: bytes, filename: str) -> ParsedSpreadsheet:
     headers_display = [str(h).strip() for h in raw_headers if str(h).strip()]
     parsed_rows: list[ParsedSpreadsheetRow] = []
 
+    processed_rows = 0
     for row_idx, row_values in enumerate(reader, start=2):
         if not any(v.strip() for v in row_values):
             continue
 
-        def get_val(field: str) -> Any:
-            idx = header_mapping.get(field)
-            if idx is not None and idx < len(row_values):
-                return row_values[idx]
-            return None
-
-        eq_type = _clean_str(get_val("equipment_type")) or "OUTROS"
-        loc = _clean_str(get_val("location")) or "GERAL"
-        status = _clean_str(get_val("status")) or "Em uso"
-        raw_desc = _clean_str(get_val("description"))
-        desc = raw_desc or eq_type
-        has_real_desc = raw_desc is not None
-        pat = _clean_str(get_val("patrimony_number"))
-        ser = _clean_str(get_val("serial_number"))
-        brand = _clean_str(get_val("brand"))
-        host = _clean_str(get_val("hostname"))
-        model = _clean_str(get_val("model"))
-        ip_addr = _clean_str(get_val("ip_address"))
-        mac_addr = _clean_str(get_val("mac_address"))
-        printer_id = _clean_str(get_val("printer_identifier"))
-        win_key = _clean_str(get_val("windows_key"))
-        last_maint = _parse_datetime(get_val("last_maintenance_at"))
-        hist_mov = _clean_str(get_val("hist_mov"))
-        notes = _clean_str(get_val("notes"))
+        processed_rows += 1
+        if processed_rows > MAX_IMPORT_ROWS:
+            raise ValueError(
+                f"A planilha excede o limite máximo permitido de {MAX_IMPORT_ROWS:,} linhas processadas."
+            )
 
         parsed_rows.append(
-            ParsedSpreadsheetRow(
-                row_number=row_idx,
-                equipment_type=eq_type,
-                location=loc,
-                status=status,
-                description=desc,
-                patrimony_number=pat,
-                serial_number=ser,
-                brand=brand,
-                hostname=host,
-                model=model,
-                product_number=model,
-                ip_address=ip_addr,
-                mac_address=mac_addr,
-                printer_identifier=printer_id,
-                windows_key=win_key,
-                last_maintenance_at=last_maint,
-                hist_mov=hist_mov,
-                notes=notes,
-                has_real_description=has_real_desc,
-            )
+            _build_parsed_row(row_idx, row_values, header_mapping, validate_mac=validate_mac)
         )
 
     return ParsedSpreadsheet(

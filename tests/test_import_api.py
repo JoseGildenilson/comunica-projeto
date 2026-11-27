@@ -209,12 +209,12 @@ async def test_preview_and_execute_file_size_exceeded_rejected(client: AsyncClie
     files = {"file": ("gigante.xlsx", big_data, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")}
 
     res_prev = await client.post("/api/v1/equipments/import/preview", headers=headers, files=files)
-    assert res_prev.status_code == 400
-    assert "excede o limite máximo permitido de 10 MB" in res_prev.json()["detail"]
+    assert res_prev.status_code == 413
+    assert "excede o tamanho máximo permitido de 10 MB" in res_prev.json()["detail"]
 
     res_exec = await client.post("/api/v1/equipments/import/execute", headers=headers, files=files)
-    assert res_exec.status_code == 400
-    assert "excede o limite máximo permitido de 10 MB" in res_exec.json()["detail"]
+    assert res_exec.status_code == 413
+    assert "excede o tamanho máximo permitido de 10 MB" in res_exec.json()["detail"]
 
 
 @pytest.mark.anyio

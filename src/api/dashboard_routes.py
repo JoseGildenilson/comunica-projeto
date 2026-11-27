@@ -20,6 +20,6 @@ def get_dashboard_metrics(
     current_user: User = Depends(require_tecnico_role),
     db: Session = Depends(get_db),
 ):
-    """Endpoint HTTP para recuperar os dados e indicadores do Dashboard."""
+    """Endpoint HTTP para recuperar os dados e indicadores do Dashboard (restrito a técnicos)."""
     use_case = GetDashboardMetricsUseCase(db)
-    return use_case.execute(user_id=current_user.id, role=current_user.role)
+    return use_case.execute()

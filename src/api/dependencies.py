@@ -23,12 +23,13 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             detail="Token de acesso ausente.",
         )
 
+    # Decodificação, validação e verificação de revogação com mensagem genérica (INFO-01 / MED-02)
     try:
-        payload = decode_token(token)
-    except ValueError as e:
+        payload = decode_token(token, db=db)
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Token inválido ou expirado: {str(e)}",
+            detail="Token inválido ou expirado.",
         )
 
     if payload.get("type") != "access":
@@ -55,7 +56,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user_repo = UserRepository(db)
     user = user_repo.get_by_id(user_id)
 
-    if not user or not user.is_active:
+    if not user or not user.is_active or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuário inativo ou não encontrado.",

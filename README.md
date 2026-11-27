@@ -72,6 +72,18 @@ docker compose up --build
 - **PostgreSQL:** `localhost:5432`
 
 #### 2. Modo de Produção (Otimizado com Nginx)
+Antes de subir em produção, gere segredos criptográficos fortes e preencha o `.env`:
+```bash
+# Gerar chaves seguras (32 bytes hexadecimais):
+openssl rand -hex 32
+```
+Configure as seguintes variáveis obrigatórias no `.env`:
+- `POSTGRES_PASSWORD`: Senha forte gerada para o PostgreSQL.
+- `DATABASE_URL`: `postgresql://postgres:<SENHA>@postgres:5432/internal_management`
+- `JWT_SECRET_KEY`: Chave secreta para assinatura dos tokens JWT.
+- `ENCRYPTION_KEY`: Chave para criptografia de dados sensíveis.
+- `TRUSTED_PROXIES`: Lista de IPs ou CIDRs de proxies reversos confiáveis (ex: `127.0.0.1,::1,10.0.0.0/8`).
+
 ```bash
 # Sobe a stack de produção em segundo plano
 docker compose -f docker-compose.prod.yml up --build -d
@@ -97,8 +109,9 @@ cd comunica-projeto
 # 2. Crie e sincronize o ambiente virtual com uv
 uv sync --all-extras
 
-# 3. Configure as variáveis de ambiente (ou use os padrões)
+# 3. Configure as variáveis de ambiente a partir do .env.example
 cp .env.example .env
+# Gere chaves seguras com `openssl rand -hex 32` para POSTGRES_PASSWORD, JWT_SECRET_KEY e ENCRYPTION_KEY
 
 # 4. Aplique as migrações no banco de dados
 uv run alembic upgrade head

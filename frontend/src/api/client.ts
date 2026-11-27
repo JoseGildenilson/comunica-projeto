@@ -1,4 +1,5 @@
 import axios, { AxiosError, AxiosInstance, InternalAxiosRequestConfig } from 'axios';
+import { applyCsrfInterceptor } from './axiosClient';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -84,4 +85,5 @@ export const attachAuthRefreshInterceptor = (instance: AxiosInstance) => {
   );
 };
 
+applyCsrfInterceptor(apiClient);
 attachAuthRefreshInterceptor(apiClient);

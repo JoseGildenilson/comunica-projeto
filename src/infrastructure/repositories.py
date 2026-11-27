@@ -20,6 +20,14 @@ from src.domain.models import (
     EquipmentMaintenance,
 )
 
+MAX_LIST_FILTER_ITEMS = 100
+
+
+def escape_like(value: str) -> str:
+    """Escapa caracteres especiais de LIKE/ILIKE (\\, %, _)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 T = TypeVar("T", EquipmentType, Sector, EquipmentStatus, MaintenanceType)
 
 
@@ -208,16 +216,12 @@ class LoginAttemptRepository:
         return attempt
 
 
-def escape_like(val: str) -> str:
-    """Escapa caracteres curinga SQL (%, _, \\) para uso seguro em cláusulas LIKE/ILIKE."""
-    return val.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
 class EquipmentRepository:
     """Repositório de persistência e consulta da entidade Equipment."""
 
     ALLOWED_SORT_FIELDS = {
         "created_at",
+        "updated_at",
         "patrimony_number",
         "serial_number",
         "model",
@@ -427,14 +431,24 @@ class EquipmentRepository:
             if val is None:
                 return []
             if isinstance(val, list):
-                return [int(v) for v in val if v is not None]
+                res = [int(v) for v in val if v is not None]
+                if len(res) > MAX_LIST_FILTER_ITEMS:
+                    raise ValueError(
+                        f"Filtro excede o número máximo permitido de {MAX_LIST_FILTER_ITEMS} itens."
+                    )
+                return res
             return [int(val)]
 
         def normalize_str_list(val: list[str] | str | None) -> list[str]:
             if val is None:
                 return []
             if isinstance(val, list):
-                return [v.strip() for v in val if v and v.strip()]
+                res = [v.strip() for v in val if v and v.strip()]
+                if len(res) > MAX_LIST_FILTER_ITEMS:
+                    raise ValueError(
+                        f"Filtro excede o número máximo permitido de {MAX_LIST_FILTER_ITEMS} itens."
+                    )
+                return res
             return [val.strip()] if val and val.strip() else []
 
         types = normalize_int_list(equipment_type_ids)

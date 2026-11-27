@@ -1,7 +1,8 @@
 """Roteador HTTP do FastAPI para Gestão de Equipamentos (Patrimônio)."""
 
+import logging
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 from src.api.dependencies import require_tecnico_role
 from src.core.database import get_db
@@ -42,6 +43,8 @@ from src.use_cases.equipment_use_cases import (
     ConflictError,
 )
 
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v1/equipments", tags=["Equipamentos"])
 
@@ -245,46 +248,47 @@ def create_tag(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.put("/tags/{id}", response_model=TagResponse)
-def update_tag(
-    id: int,
-    data: TagUpdate,
-    category: str | None = Query(
-        default=None,
-        description="Categoria da tag para desambiguação: tipo, localizacao, situacao, tipo_manutencao",
-    ),
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_tecnico_role),
-):
-    """Atualiza o nome de uma tag no catálogo correspondente (Role: Técnico)."""
-    use_case = ManageCatalogsUseCase(db)
+def _resolve_tag_target(id: int, category: str | None, db: Session):
+    """Resolve (cat_name, model) exigindo desambiguação quando ID existe em múltiplas categorias."""
     if category is not None:
-        cat_clean = category.lower()
-        model = CATEGORY_MODEL_MAP.get(cat_clean)
+        clean_cat = category.lower().strip()
+        model = CATEGORY_MODEL_MAP.get(clean_cat)
         if not model:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Categoria '{category}' inválida. Use 'tipo', 'localizacao', 'situacao' ou 'tipo_manutencao'.",
+                detail=f"Categoria '{category}' inválida. Use {', '.join(sorted(CATEGORY_MODEL_MAP.keys()))}.",
             )
         item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
         if not item:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
-        cat_name = cat_clean
-    else:
-        matches = []
-        for c_name, m in CATEGORY_MODEL_MAP.items():
-            it = db.query(m).filter(m.id == id, m.deleted_at.is_(None)).first()
-            if it:
-                matches.append((c_name, m, it))
-        if len(matches) == 0:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
-        if len(matches) > 1:
             raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Parâmetro 'category' é obrigatório para desambiguar a tag entre múltiplas categorias.",
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tag com ID {id} não encontrada na categoria '{clean_cat}'.",
             )
-        cat_name, model, item = matches[0]
+        return clean_cat, model
 
+    matches = []
+    for c_name, m in CATEGORY_MODEL_MAP.items():
+        it = db.query(m).filter(m.id == id, m.deleted_at.is_(None)).first()
+        if it:
+            matches.append((c_name, m))
+    if len(matches) == 0:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+    if len(matches) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Parâmetro 'category' é obrigatório para desambiguar a tag entre múltiplas categorias.",
+        )
+    return matches[0]
+
+
+def _handle_update_tag(
+    id: int,
+    data: TagUpdate,
+    category: str | None,
+    db: Session,
+) -> TagResponse:
+    use_case = ManageCatalogsUseCase(db)
+    cat_name, model = _resolve_tag_target(id=id, category=category, db=db)
     try:
         updated = use_case.update_item(model, id, CatalogItemUpdate(name=data.name))
         return TagResponse(
@@ -297,8 +301,60 @@ def update_tag(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
+def _handle_delete_tag(
+    id: int,
+    category: str | None,
+    db: Session,
+) -> MessageResponse:
+    use_case = ManageCatalogsUseCase(db)
+    _, model = _resolve_tag_target(id=id, category=category, db=db)
+    try:
+        use_case.delete_item(model, id)
+        return MessageResponse(message="Tag excluída com sucesso.")
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+
+@router.put("/tags/{category}/{id}", response_model=TagResponse)
+def update_tag_by_category_path(
+    category: str,
+    id: int,
+    data: TagUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_tecnico_role),
+):
+    """Atualiza o nome de uma tag no endpoint segregado por categoria (Role: Técnico)."""
+    return _handle_update_tag(id=id, data=data, category=category, db=db)
+
+
+@router.put("/tags/{id}", response_model=TagResponse)
+def update_tag_by_query(
+    id: int,
+    data: TagUpdate,
+    category: str | None = Query(
+        default=None,
+        description="Categoria da tag para desambiguação: tipo, localizacao, situacao, tipo_manutencao",
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_tecnico_role),
+):
+    """Atualiza o nome de uma tag com desambiguação via query string category (Role: Técnico)."""
+    return _handle_update_tag(id=id, data=data, category=category, db=db)
+
+
+@router.delete("/tags/{category}/{id}", response_model=MessageResponse)
+def delete_tag_by_category_path(
+    category: str,
+    id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_tecnico_role),
+):
+    """Exclui logicamente uma tag no endpoint segregado por categoria (Role: Técnico)."""
+    return _handle_delete_tag(id=id, category=category, db=db)
+
+
 @router.delete("/tags/{id}", response_model=MessageResponse)
-def delete_tag(
+def delete_tag_by_query(
     id: int,
     category: str | None = Query(
         default=None,
@@ -307,39 +363,8 @@ def delete_tag(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_tecnico_role),
 ):
-    """Exclui logicamente uma tag no catálogo correspondente (Role: Técnico)."""
-    use_case = ManageCatalogsUseCase(db)
-    if category is not None:
-        cat_clean = category.lower()
-        model = CATEGORY_MODEL_MAP.get(cat_clean)
-        if not model:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Categoria '{category}' inválida. Use 'tipo', 'localizacao', 'situacao' ou 'tipo_manutencao'.",
-            )
-        item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
-        if not item:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
-    else:
-        matches = []
-        for c_name, m in CATEGORY_MODEL_MAP.items():
-            it = db.query(m).filter(m.id == id, m.deleted_at.is_(None)).first()
-            if it:
-                matches.append((c_name, m, it))
-        if len(matches) == 0:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
-        if len(matches) > 1:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Parâmetro 'category' é obrigatório para desambiguar a tag entre múltiplas categorias.",
-            )
-        cat_name, model, item = matches[0]
-
-    try:
-        use_case.delete_item(model, id)
-        return MessageResponse(message="Tag excluída com sucesso.")
-    except ValueError as e:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    """Exclui logicamente uma tag com desambiguação via query string category (Role: Técnico)."""
+    return _handle_delete_tag(id=id, category=category, db=db)
 
 
 @router.get("/{id}", response_model=EquipmentResponse)
@@ -413,13 +438,24 @@ def restore_equipment(
 @router.get("/{id}/windows-key", response_model=EquipmentSecretKeyResponse)
 def get_windows_key(
     id: int,
+    request: Request,
+    include_deleted: bool = Query(
+        default=False, description="Buscar também em equipamentos excluídos"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_tecnico_role),
 ):
     """Retorna a chave do produto do Windows decriptografada para o técnico autenticado (Role: Técnico)."""
+    client_ip = request.client.host if request.client else "unknown"
+    logger.info(
+        "Acesso à chave Windows do equipamento: user_id=%s, equipment_id=%s, ip=%s",
+        current_user.id,
+        id,
+        client_ip,
+    )
     use_case = GetDecryptedWindowsKeyUseCase(db)
     try:
-        return use_case.execute(id)
+        return use_case.execute(id, include_deleted=include_deleted)
     except KeyError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:

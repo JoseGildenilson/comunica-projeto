@@ -25,10 +25,12 @@ def upgrade() -> None:
         sa.UniqueConstraint("jti", name="uq_revoked_tokens_jti"),
     )
     op.create_index(op.f("ix_revoked_tokens_jti"), "revoked_tokens", ["jti"], unique=True)
+    op.create_index("ix_revoked_tokens_expires_at", "revoked_tokens", ["expires_at"], unique=False)
     op.create_index("ix_revoked_tokens_jti_expires_at", "revoked_tokens", ["jti", "expires_at"], unique=False)
 
 
 def downgrade() -> None:
     op.drop_index("ix_revoked_tokens_jti_expires_at", table_name="revoked_tokens")
+    op.drop_index("ix_revoked_tokens_expires_at", table_name="revoked_tokens")
     op.drop_index(op.f("ix_revoked_tokens_jti"), table_name="revoked_tokens")
     op.drop_table("revoked_tokens")

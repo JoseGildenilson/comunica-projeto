@@ -12,9 +12,7 @@ class GetDashboardMetricsUseCase:
         self.db = db
         self.dashboard_repo = DashboardRepository(db)
 
-    def execute(
-        self, user_id: int | None = None, role: str = "tecnico"
-    ) -> DashboardMetricsResponse:
+    def execute(self) -> DashboardMetricsResponse:
         """Executa a consulta de métricas patrimoniais consolidadas."""
         metrics = self.dashboard_repo.get_metrics()
         return DashboardMetricsResponse(

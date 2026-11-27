@@ -9,6 +9,7 @@ import {
   EquipmentMovement,
   EquipmentTag,
 } from '../types/equipment';
+import { applyCsrfInterceptor } from './axiosClient';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -28,23 +29,22 @@ export const catalogHttpClient = axios.create({
   },
 });
 
+applyCsrfInterceptor(equipmentHttpClient);
+applyCsrfInterceptor(catalogHttpClient);
 attachAuthRefreshInterceptor(equipmentHttpClient);
 attachAuthRefreshInterceptor(catalogHttpClient);
 
+export const CATEGORY_ENDPOINT_MAP: Record<string, string> = {
+  tipo: '/equipment-types',
+  localizacao: '/sectors',
+  situacao: '/equipment-statuses',
+  tipo_manutencao: '/maintenance-types',
+};
+
+const tagCategoryCache = new Map<number, string>();
+
 const getCatalogEndpoint = (category: string): string => {
-  const norm = category.toLowerCase();
-  switch (norm) {
-    case 'tipo':
-      return '/equipment-types';
-    case 'localizacao':
-      return '/sectors';
-    case 'situacao':
-      return '/equipment-statuses';
-    case 'tipo_manutencao':
-      return '/maintenance-types';
-    default:
-      return '/equipment-types';
-  }
+  return CATEGORY_ENDPOINT_MAP[category.toLowerCase()] || '/equipment-types';
 };
 
 export const equipmentApi = {
@@ -82,6 +82,13 @@ export const equipmentApi = {
     const response = await equipmentHttpClient.get<EquipmentTag[]>('/tags', {
       params: category ? { category } : undefined,
     });
+    if (Array.isArray(response.data)) {
+      for (const item of response.data) {
+        if (item && item.id && item.category) {
+          tagCategoryCache.set(item.id, item.category);
+        }
+      }
+    }
     return response.data;
   },
 
@@ -89,49 +96,65 @@ export const equipmentApi = {
     const endpoint = getCatalogEndpoint(category);
     try {
       const response = await catalogHttpClient.post<any>(endpoint, { name });
-      return {
+      const created: EquipmentTag = {
         id: response.data.id,
         category,
         name: response.data.name,
         created_at: response.data.created_at || new Date().toISOString(),
       };
+      if (created.id) {
+        tagCategoryCache.set(created.id, category);
+      }
+      return created;
     } catch {
       // Fallback para rota unificada /tags
       const response = await equipmentHttpClient.post<EquipmentTag>('/tags', { category, name });
+      if (response.data?.id) {
+        tagCategoryCache.set(response.data.id, category);
+      }
       return response.data;
     }
   },
 
   updateTag: async (id: number, name: string, category?: string): Promise<EquipmentTag> => {
-    if (category) {
-      const endpoint = getCatalogEndpoint(category);
+    const resolvedCategory = category || tagCategoryCache.get(id);
+    if (resolvedCategory) {
+      const endpoint = getCatalogEndpoint(resolvedCategory);
       try {
         const response = await catalogHttpClient.put<any>(`${endpoint}/${id}`, { name });
         return {
-          id: response.data.id,
-          category,
-          name: response.data.name,
-          created_at: response.data.created_at || new Date().toISOString(),
+          id: response.data?.id ?? id,
+          category: resolvedCategory,
+          name: response.data?.name ?? name,
+          created_at: response.data?.created_at || new Date().toISOString(),
         };
       } catch {
-        // Fallback
+        // Fallback para rota /tags
       }
     }
-    const response = await equipmentHttpClient.put<EquipmentTag>(`/tags/${id}`, { name });
+    const response = await equipmentHttpClient.put<EquipmentTag>(
+      resolvedCategory ? `/tags/${resolvedCategory}/${id}` : `/tags/${id}`,
+      { name }
+    );
     return response.data;
   },
 
   deleteTag: async (id: number, category?: string): Promise<{ message: string }> => {
-    if (category) {
-      const endpoint = getCatalogEndpoint(category);
+    const resolvedCategory = category || tagCategoryCache.get(id);
+    if (resolvedCategory) {
+      const endpoint = getCatalogEndpoint(resolvedCategory);
       try {
         const response = await catalogHttpClient.delete<{ message: string }>(`${endpoint}/${id}`);
+        tagCategoryCache.delete(id);
         return response.data;
       } catch {
-        // Fallback
+        // Fallback para rota /tags
       }
     }
-    const response = await equipmentHttpClient.delete<{ message: string }>(`/tags/${id}`);
+    const response = await equipmentHttpClient.delete<{ message: string }>(
+      resolvedCategory ? `/tags/${resolvedCategory}/${id}` : `/tags/${id}`
+    );
+    tagCategoryCache.delete(id);
     return response.data;
   },
 

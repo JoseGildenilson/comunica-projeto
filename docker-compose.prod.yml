@@ -3,6 +3,14 @@ services:
     image: postgres:16-alpine
     container_name: internal_management_postgres_prod
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-postgres}
       POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?ERRO CRITICO - A variavel POSTGRES_PASSWORD precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
@@ -35,15 +43,25 @@ services:
       target: production
     container_name: internal_management_backend_prod
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
     environment:
-      ENVIRONMENT: production
-      DATABASE_URL: ${DATABASE_URL:-postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/internal_management}
-      SECRET_KEY: "${SECRET_KEY:?ERRO CRITICO - A variavel SECRET_KEY precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
+      ENVIRONMENT: "production"
+      DATABASE_URL: "${DATABASE_URL:?ERRO CRITICO - A variavel DATABASE_URL precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
+      JWT_SECRET_KEY: "${JWT_SECRET_KEY:?ERRO CRITICO - A variavel JWT_SECRET_KEY precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
+      SECRET_KEY: "${JWT_SECRET_KEY:?ERRO CRITICO - A variavel JWT_SECRET_KEY precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
+      ENCRYPTION_KEY: "${ENCRYPTION_KEY:?ERRO CRITICO - A variavel ENCRYPTION_KEY precisa ser configurada obrigatoriamente no arquivo .env para execucao em producao.}"
+      TRUSTED_PROXIES: "${TRUSTED_PROXIES:-}"
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-15}
       REFRESH_TOKEN_EXPIRE_DAYS: ${REFRESH_TOKEN_EXPIRE_DAYS:-1}
       RUN_SEED: "false"
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -71,6 +89,15 @@ services:
       target: production
     container_name: internal_management_frontend_prod
     restart: always
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /var/cache/nginx
+      - /var/run
     ports:
       - "${FRONTEND_PROD_PORT:-3000}:8080"
     depends_on:

@@ -1,14 +1,24 @@
 """Rotas da API de Autenticação."""
 
 import ipaddress
+import secrets
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
+
 from src.api.dependencies import get_current_user
 from src.core.config import settings
 from src.core.database import get_db
-from src.core.security import create_access_token, decode_token, is_token_revoked, revoke_token
+from src.core.security import (
+    clean_expired_revoked_tokens,
+    create_access_token,
+    create_refresh_token,
+    decode_token,
+    is_token_revoked,
+    revoke_token,
+)
 from src.domain.models import User
-from src.domain.schemas import LoginRequest, MessageResponse, TokenResponse, UserResponse
+from src.domain.schemas import LoginRequest, MessageResponse, UserResponse
 from src.infrastructure.repositories import UserRepository
 from src.use_cases.authenticate_user import (
     AuthenticateUserUseCase,
@@ -17,6 +27,14 @@ from src.use_cases.authenticate_user import (
 )
 
 router = APIRouter(prefix="/api/v1/auth", tags=["Autenticação"])
+
+
+class AuthResponse(BaseModel):
+    """Schema para resposta de autenticação com dados do usuário (tokens emitidos via cookies HttpOnly)."""
+
+    token_type: str = "bearer"
+    user: UserResponse
+
 
 LOOPBACK_NETWORKS = (
     ipaddress.ip_network("127.0.0.0/8"),
@@ -28,26 +46,31 @@ def _is_trusted_proxy(host: str) -> bool:
     """Verifica se o host de origem é um proxy confiável (loopback ou configurado em settings.TRUSTED_PROXIES)."""
     if not host:
         return False
+
     if host in settings.TRUSTED_PROXIES:
         return True
+
     try:
         ip = ipaddress.ip_address(host)
-        if any(ip in net for net in LOOPBACK_NETWORKS):
-            return True
-        for entry in settings.TRUSTED_PROXIES:
-            try:
-                net = ipaddress.ip_network(entry, strict=False)
-                if ip in net:
-                    return True
-            except ValueError:
-                pass
-        return False
     except ValueError:
         return False
 
+    if any(ip in net for net in LOOPBACK_NETWORKS):
+        return True
+
+    for entry in settings.TRUSTED_PROXIES:
+        try:
+            net = ipaddress.ip_network(entry, strict=False)
+            if ip in net:
+                return True
+        except ValueError:
+            continue
+
+    return False
+
 
 def _extract_client_ip(request: Request) -> str:
-    """Extrai o IP do cliente considerando os cabeçalhos de proxy apenas para proxies confiáveis."""
+    """Extrai o IP do cliente considerando os cabeçalhos apenas para proxies confiáveis com validação rigorosa."""
     client_host = request.client.host if request.client and request.client.host else "127.0.0.1"
 
     if _is_trusted_proxy(client_host):
@@ -61,7 +84,7 @@ def _extract_client_ip(request: Request) -> str:
             except ValueError:
                 pass
 
-        # 2. Processa X-Forwarded-For da direita para a esquerda contra spoofing de prefixo
+        # 2. Processa X-Forwarded-For da direita para a esquerda contra spoofing
         forwarded_for = request.headers.get("X-Forwarded-For")
         if forwarded_for:
             ips = [item.strip() for item in forwarded_for.split(",") if item.strip()]
@@ -83,7 +106,7 @@ def _extract_client_ip(request: Request) -> str:
 
 @router.post(
     "/login",
-    response_model=TokenResponse,
+    response_model=AuthResponse,
     status_code=status.HTTP_200_OK,
     responses={
         401: {"model": MessageResponse, "description": "Credenciais inválidas"},
@@ -99,7 +122,7 @@ def login(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Endpoint HTTP para login de usuários."""
+    """Endpoint HTTP para login de usuários com emissão de cookies seguros e token CSRF."""
     ip_address = _extract_client_ip(request)
     use_case = AuthenticateUserUseCase(db)
 
@@ -123,7 +146,7 @@ def login(
     access_token = result["access_token"]
     refresh_token = result["refresh_token"]
 
-    # Define os cookies HttpOnly
+    # Define os cookies de autenticação
     response.set_cookie(
         key="access_token",
         value=access_token,
@@ -131,6 +154,7 @@ def login(
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         samesite="lax",
         secure=settings.COOKIE_SECURE,
+        path="/",
     )
     response.set_cookie(
         key="refresh_token",
@@ -139,10 +163,22 @@ def login(
         max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
         samesite="lax",
         secure=settings.COOKIE_SECURE,
+        path="/api/v1/auth",
     )
 
-    return TokenResponse(
-        access_token=access_token,
+    # Token CSRF (Double-Submit Cookie legível pelo cliente via JS, validade alinhada à sessão)
+    csrf_token = secrets.token_hex(32)
+    response.set_cookie(
+        key="csrf_token",
+        value=csrf_token,
+        httponly=False,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        samesite="lax",
+        secure=settings.COOKIE_SECURE,
+        path="/",
+    )
+
+    return AuthResponse(
         token_type="bearer",
         user=UserResponse.model_validate(result["user"]),
     )
@@ -150,7 +186,7 @@ def login(
 
 @router.post(
     "/refresh",
-    response_model=TokenResponse,
+    response_model=AuthResponse,
     status_code=status.HTTP_200_OK,
 )
 def refresh(
@@ -158,7 +194,7 @@ def refresh(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Endpoint HTTP para renovar o access_token utilizando o refresh_token enviado via Cookie."""
+    """Endpoint HTTP para renovar a sessão utilizando refresh_token persistente com rotação obrigatória."""
     refresh_token = request.cookies.get("refresh_token")
     if not refresh_token:
         raise HTTPException(
@@ -194,17 +230,27 @@ def refresh(
             detail="Sub do token inválido ou ausente.",
         )
 
+    if not payload.get("jti"):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Refresh token inválido ou revogado.",
+        )
+
     user = UserRepository(db).get_by_id(user_id)
 
-    if not user or not user.is_active:
+    if not user or not user.is_active or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuário inativo ou não encontrado.",
         )
 
+    # Rotação de Refresh Token: revoga o anterior no banco de dados
+    revoke_token(refresh_token, db=db)
+
     new_access_token = create_access_token(
         data={"sub": str(user.id), "email": user.email, "role": user.role}
     )
+    new_refresh_token = create_refresh_token(data={"sub": str(user.id)})
 
     response.set_cookie(
         key="access_token",
@@ -213,10 +259,30 @@ def refresh(
         max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60,
         samesite="lax",
         secure=settings.COOKIE_SECURE,
+        path="/",
+    )
+    response.set_cookie(
+        key="refresh_token",
+        value=new_refresh_token,
+        httponly=True,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        samesite="lax",
+        secure=settings.COOKIE_SECURE,
+        path="/api/v1/auth",
     )
 
-    return TokenResponse(
-        access_token=new_access_token,
+    csrf_token = secrets.token_hex(32)
+    response.set_cookie(
+        key="csrf_token",
+        value=csrf_token,
+        httponly=False,
+        max_age=settings.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
+        samesite="lax",
+        secure=settings.COOKIE_SECURE,
+        path="/",
+    )
+
+    return AuthResponse(
         token_type="bearer",
         user=UserResponse.model_validate(user),
     )
@@ -232,13 +298,14 @@ def logout(
     response: Response,
     db: Session = Depends(get_db),
 ):
-    """Endpoint HTTP para encerrar a sessão limpando os cookies HttpOnly e revogando os tokens ativos."""
+    """Endpoint HTTP para encerrar a sessão revogando tokens válidos no banco e limpando cookies com proteção anti-DoS."""
+    clean_expired_revoked_tokens(db=db)
+
     access_token = request.cookies.get("access_token")
     if not access_token:
         auth_header = request.headers.get("Authorization")
         if auth_header and auth_header.startswith("Bearer "):
             access_token = auth_header.split(" ")[1]
-    refresh_token = request.cookies.get("refresh_token")
 
     if access_token:
         try:
@@ -247,6 +314,7 @@ def logout(
         except ValueError:
             pass
 
+    refresh_token = request.cookies.get("refresh_token")
     if refresh_token:
         try:
             decode_token(refresh_token, db=db)
@@ -254,8 +322,28 @@ def logout(
         except ValueError:
             pass
 
-    response.delete_cookie("access_token")
-    response.delete_cookie("refresh_token")
+    # Limpeza de cookies com caminhos e flags idênticos
+    response.delete_cookie(
+        key="access_token",
+        path="/",
+        secure=settings.COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
+    )
+    response.delete_cookie(
+        key="refresh_token",
+        path="/api/v1/auth",
+        secure=settings.COOKIE_SECURE,
+        httponly=True,
+        samesite="lax",
+    )
+    response.delete_cookie(
+        key="csrf_token",
+        path="/",
+        secure=settings.COOKIE_SECURE,
+        samesite="lax",
+    )
+
     return MessageResponse(message="Logout realizado com sucesso.")
 
 

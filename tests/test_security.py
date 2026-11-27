@@ -42,24 +42,12 @@ def test_password_hashing_entropy_and_dynamic_salt():
 
 
 def test_verify_password_fallback_formats_and_exceptions():
-    """Testa compatibilidade com hash com delimitador $, legado sem divisor $ e tratamento de exceções."""
-    import hashlib
-    salt = b"1234567890abcdef"
-    salt_b64 = base64.b64encode(salt).decode().rstrip("=")
-    derived = hashlib.scrypt(b"minhasenha", salt=salt, n=16384, r=8, p=1, dklen=32)
-    derived_b64 = base64.b64encode(derived).decode().rstrip("=")
+    """Testa que verify_password valida hashes Argon2id oficiais e rejeita formatos legados scrypt (CRIT-02)."""
+    # Formato legado scrypt deve retornar False (fallback inseguro removido)
+    fake_scrypt_hash = "$argon2id$v=19$m=65536,t=3,p=4$1234567890abcdef$derived"
+    assert verify_password("minhasenha", fake_scrypt_hash) is False
 
-    # Formato com delimitador $ (como tem 6 segmentos padrão, falha no Argon2id e não aciona scrypt)
-    hash_with_dollar = f"$argon2id$v=19$m=65536,t=3,p=4${salt_b64}${derived_b64}"
-    assert verify_password("minhasenha", hash_with_dollar) is False
-    assert verify_password("senhaerrada", hash_with_dollar) is False
-
-    # Formato legado sem delimitador $
-    hash_without_dollar = f"$argon2id$v=19$m=65536,t=3,p=4${salt_b64}{derived_b64}"
-    assert verify_password("minhasenha", hash_without_dollar) is True
-    assert verify_password("senhaerrada", hash_without_dollar) is False
-
-    # Hash corrompido que dispara exceção dentro do bloco try
+    # Hash corrompido que dispara exceção no hasher
     broken_hash = "$argon2id$v=19$m=65536,t=3,p=4$===invalid_base64_salt===$$$"
     assert verify_password("minhasenha", broken_hash) is False
 
@@ -73,6 +61,8 @@ def test_verify_password_fallback_formats_and_exceptions():
     assert generated_hash.startswith("$argon2id$v=19$m=65536,t=3,p=4$")
     assert generated_hash.count("$") == 5
     assert verify_password("minhasenha", generated_hash) is True
+    assert verify_password("senhaerrada", generated_hash) is False
+
 
 
 
@@ -115,10 +105,10 @@ def test_jwt_expired_token():
 
 def test_jwt_invalid_token_format_or_signature():
     """Testa a decodificação de tokens com formato ou assinatura inválida."""
-    with pytest.raises(ValueError, match="Token inválido"):
+    with pytest.raises(ValueError, match="Token inválido ou expirado"):
         decode_token("token_invalido_sem_pontos")
 
-    with pytest.raises(ValueError, match="Token inválido"):
+    with pytest.raises(ValueError, match="Token inválido ou expirado"):
         decode_token("header.payload.assinatura_falsa")
 
 
@@ -130,17 +120,17 @@ def test_jwt_invalid_payload_json():
     header_b64 = _base64url_encode(b'{"alg":"HS256","typ":"JWT"}')
     invalid_payload_b64 = _base64url_encode(b"not_a_json_string")
     signing_input = f"{header_b64}.{invalid_payload_b64}".encode()
-    signature = hmac.new(settings.SECRET_KEY.encode(), signing_input, hashlib.sha256).digest()
+    signature = hmac.new(settings.JWT_SECRET_KEY.encode(), signing_input, hashlib.sha256).digest()
     sig_b64 = base64.urlsafe_b64encode(signature).decode().rstrip("=")
 
     bad_token = f"{header_b64}.{invalid_payload_b64}.{sig_b64}"
 
-    with pytest.raises(ValueError, match="Token inválido"):
+    with pytest.raises(ValueError, match="Token inválido ou expirado"):
         decode_token(bad_token)
 
 
 def test_extract_client_ip_trusted_and_untrusted():
-    """Testa a extração de IP garantindo que apenas proxies confiáveis tenham cabeçalhos aceitos (TASK-QA-03)."""
+    """Testa a extração de IP garantindo que apenas proxies configurados em settings.TRUSTED_PROXIES tenham cabeçalhos aceitos (TASK-QA-03 / HIGH-02)."""
     from starlette.requests import Request
     from src.api.routes import _extract_client_ip, _is_trusted_proxy
     from src.core.config import settings
@@ -164,7 +154,7 @@ def test_extract_client_ip_trusted_and_untrusted():
         untrusted_req = build_req("198.51.100.2", {"X-Forwarded-For": "203.0.113.1", "X-Real-IP": "203.0.113.2"})
         assert _extract_client_ip(untrusted_req) == "198.51.100.2"
 
-        # 2. Proxy confiável (127.0.0.1) com X-Forwarded-For contendo múltiplos IPs -> extrai o primeiro
+        # 2. Proxy confiável (127.0.0.1) com X-Forwarded-For contendo múltiplos IPs -> extrai o cliente não confiável à direita
         trusted_req_xff = build_req("127.0.0.1", {"X-Forwarded-For": "203.0.113.195, 10.0.0.1"})
         assert _extract_client_ip(trusted_req_xff) == "203.0.113.195"
 
@@ -306,6 +296,7 @@ def test_login_rate_limiting_blocks_spoofed_x_forwarded_for_through_trusted_prox
         app.dependency_overrides.clear()
 
 
+
 def test_windows_product_key_encryption_decryption_and_masking():
     """Testa encriptação Fernet, decriptação fiel e mascaramento de chaves Windows."""
     raw_key = "VK9X2-N8Y4R-W3M2T-K7P1Q-L9Z0A"
@@ -334,6 +325,60 @@ def test_windows_product_key_encryption_decryption_and_masking():
     assert decrypt_windows_product_key(None) is None
     assert decrypt_windows_product_key("") is None
     assert decrypt_windows_product_key("   ") is None
+
+
+def test_multifernet_encryption_key_rotation():
+    """Testa o suporte a MultiFernet quando ENCRYPTION_KEY_PREVIOUS está configurada (CRIT-01)."""
+    from unittest.mock import patch
+    from src.core.config import settings
+
+    old_key = "antiga-chave-secreta-de-32-chars-longa"
+    new_key = "nova-chave-secreta-de-32-chars-longa"
+
+    with patch.object(settings, "ENCRYPTION_KEY", old_key), patch.object(settings, "ENCRYPTION_KEY_PREVIOUS", None):
+        plain = "WINDOWS-PRODUCT-KEY-OLD-KEY"
+        encrypted_with_old = encrypt_windows_product_key(plain)
+
+    # Com a chave nova e a antiga como previous, deve decriptar dados encriptados com a chave antiga
+    with patch.object(settings, "ENCRYPTION_KEY", new_key), patch.object(settings, "ENCRYPTION_KEY_PREVIOUS", old_key):
+        decrypted = decrypt_windows_product_key(encrypted_with_old)
+        assert decrypted == plain
+
+        # E nova encriptação usa a nova chave
+        new_encrypted = encrypt_windows_product_key("NOVA-CHAVE-TESTE")
+        assert decrypt_windows_product_key(new_encrypted) == "NOVA-CHAVE-TESTE"
+
+
+def test_settings_production_validation_strict():
+    """Testa validações rigorosas de Settings em produção (CRIT-01 / LOW-03)."""
+    from src.core.config import Settings
+
+    # Rejeita chaves idênticas em produção
+    with pytest.raises(RuntimeError, match="distintas"):
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="chave-de-producao-verdadeiramente-segura-e-longa-32-chars",
+            JWT_SECRET_KEY="chave-compartilhada-insegura-32-chars-longa",
+            ENCRYPTION_KEY="chave-compartilhada-insegura-32-chars-longa",
+        )
+
+    # Rejeita chaves curtas (< 32 caracteres)
+    with pytest.raises(RuntimeError, match="no mínimo 32 caracteres"):
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="chave-de-producao-verdadeiramente-segura-e-longa-32-chars",
+            JWT_SECRET_KEY="curta",
+            ENCRYPTION_KEY="chave-de-criptografia-longa-suficiente-32-chars",
+        )
+
+    # Rejeita placeholders conhecidos
+    with pytest.raises(RuntimeError, match="conhecidos/inseguros"):
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="chave-de-producao-verdadeiramente-segura-e-longa-32-chars",
+            JWT_SECRET_KEY="super-secret-key-change-in-production-1234567890",
+            ENCRYPTION_KEY="chave-de-criptografia-longa-suficiente-32-chars",
+        )
 
 
 def test_verify_password_does_not_call_scrypt_on_wrong_argon2_password():

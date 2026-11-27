@@ -64,13 +64,13 @@ FROM python:3.13-slim-bookworm AS production
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PATH="/app/.venv/bin:$PATH" \
-    PYTHONPATH="/app"
+    PYTHONPATH="/app" \
+    ENVIRONMENT=production
 
 WORKDIR /app
 
-# Dependências mínimas de runtime (sem gcc, sem libpq-dev)
+# Dependências mínimas de runtime (sem gcc, sem libpq-dev, sem curl)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    curl \
     ca-certificates \
     libpq5 \
     && rm -rf /var/lib/apt/lists/*
@@ -92,6 +92,9 @@ COPY --chown=appuser:appgroup alembic.ini /app/alembic.ini
 
 # Alterna para o usuário não-privilegiado
 USER 10001
+
+HEALTHCHECK --interval=10s --timeout=5s --retries=5 --start-period=15s \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
 
 EXPOSE 8000
 
