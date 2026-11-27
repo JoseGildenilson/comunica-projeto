@@ -1,7 +1,8 @@
 """Roteador HTTP do FastAPI para Gestão de Equipamentos (Patrimônio)."""
 
-from typing import List
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+import logging
+from typing import List, Literal
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status, Request
 from sqlalchemy.orm import Session
 from src.api.dependencies import require_tecnico_role
 from src.core.database import get_db
@@ -43,6 +44,12 @@ from src.use_cases.equipment_use_cases import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+SortByField = Literal[
+    "created_at", "updated_at", "patrimony_number", "serial_number", "brand", "model", "hostname"
+]
+
 router = APIRouter(prefix="/api/v1/equipments", tags=["Equipamentos"])
 
 
@@ -62,7 +69,7 @@ def list_equipments(
     ),
     serial_number: List[str] | None = Query(default=None, description="Filtro por número de série"),
     search: str | None = Query(default=None, description="Busca textual global"),
-    sort_by: str = Query(default="created_at", description="Campo para ordenação"),
+    sort_by: SortByField = Query(default="created_at", description="Campo para ordenação"),
     sort_dir: str = Query(default="desc", description="Direção da ordenação: asc/desc"),
     include_deleted: bool = Query(
         default=False, description="Incluir equipamentos excluídos logicamente"
@@ -72,19 +79,22 @@ def list_equipments(
 ):
     """Lista equipamentos cadastrados com paginação, ordenação e múltiplos filtros combinados (Role: Técnico)."""
     use_case = ListEquipmentsUseCase(db)
-    return use_case.execute(
-        page=page,
-        limit=limit,
-        equipment_type_ids=type,
-        sector_ids=sector,
-        status_ids=status_id,
-        patrimony_number=patrimony_number,
-        serial_number=serial_number,
-        search=search,
-        sort_by=sort_by,
-        sort_dir=sort_dir,
-        include_deleted=include_deleted,
-    )
+    try:
+        return use_case.execute(
+            page=page,
+            limit=limit,
+            equipment_type_ids=type,
+            sector_ids=sector,
+            status_ids=status_id,
+            patrimony_number=patrimony_number,
+            serial_number=serial_number,
+            search=search,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+            include_deleted=include_deleted,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
 @router.post("", response_model=EquipmentResponse, status_code=status.HTTP_201_CREATED)
@@ -135,23 +145,26 @@ def export_equipments(
     ),
     serial_number: List[str] | None = Query(default=None, description="Filtro por número de série"),
     search: str | None = Query(default=None, description="Busca textual global"),
-    sort_by: str = Query(default="created_at", description="Campo para ordenação"),
+    sort_by: SortByField = Query(default="created_at", description="Campo para ordenação"),
     sort_dir: str = Query(default="desc", description="Direção da ordenação: asc/desc"),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_tecnico_role),
 ):
     """Exporta equipamentos cadastrados em planilha Excel .xlsx (Role: Técnico)."""
     use_case = ExportEquipmentsUseCase(db)
-    file_bytes, filename = use_case.execute(
-        equipment_type_ids=type,
-        sector_ids=sector,
-        status_ids=status_id,
-        patrimony_number=patrimony_number,
-        serial_number=serial_number,
-        search=search,
-        sort_by=sort_by,
-        sort_dir=sort_dir,
-    )
+    try:
+        file_bytes, filename = use_case.execute(
+            equipment_type_ids=type,
+            sector_ids=sector,
+            status_ids=status_id,
+            patrimony_number=patrimony_number,
+            serial_number=serial_number,
+            search=search,
+            sort_by=sort_by,
+            sort_dir=sort_dir,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return Response(
         content=file_bytes,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -235,15 +248,39 @@ def create_tag(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
 
-@router.put("/tags/{id}", response_model=TagResponse)
-def update_tag(
+def _handle_update_tag(
     id: int,
     data: TagUpdate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_tecnico_role),
-):
-    """Atualiza o nome de uma tag no catálogo correspondente (Role: Técnico)."""
+    category: str | None,
+    db: Session,
+) -> TagResponse:
     use_case = ManageCatalogsUseCase(db)
+    if category:
+        clean_cat = category.lower().strip()
+        model = CATEGORY_MODEL_MAP.get(clean_cat)
+        if not model:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Categoria '{category}' inválida. Use {', '.join(sorted(CATEGORY_MODEL_MAP.keys()))}.",
+            )
+        item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
+        if not item:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tag com ID {id} não encontrada na categoria '{clean_cat}'.",
+            )
+        try:
+            updated = use_case.update_item(model, id, CatalogItemUpdate(name=data.name))
+            return TagResponse(
+                id=updated.id,
+                category=clean_cat,
+                name=updated.name,
+                created_at=updated.created_at,
+            )
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    # Fallback ambíguo para chamadas sem categoria (apenas compatibilidade legada)
     for cat_name, model in CATEGORY_MODEL_MAP.items():
         item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
         if item:
@@ -260,14 +297,33 @@ def update_tag(
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
 
 
-@router.delete("/tags/{id}", response_model=MessageResponse)
-def delete_tag(
+def _handle_delete_tag(
     id: int,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(require_tecnico_role),
-):
-    """Exclui logicamente uma tag no catálogo correspondente (Role: Técnico)."""
+    category: str | None,
+    db: Session,
+) -> MessageResponse:
     use_case = ManageCatalogsUseCase(db)
+    if category:
+        clean_cat = category.lower().strip()
+        model = CATEGORY_MODEL_MAP.get(clean_cat)
+        if not model:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Categoria '{category}' inválida. Use {', '.join(sorted(CATEGORY_MODEL_MAP.keys()))}.",
+            )
+        item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
+        if not item:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Tag com ID {id} não encontrada na categoria '{clean_cat}'.",
+            )
+        try:
+            use_case.delete_item(model, id)
+            return MessageResponse(message="Tag excluída com sucesso.")
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    # Fallback ambíguo para chamadas sem categoria (apenas compatibilidade legada)
     for cat_name, model in CATEGORY_MODEL_MAP.items():
         item = db.query(model).filter(model.id == id, model.deleted_at.is_(None)).first()
         if item:
@@ -277,6 +333,56 @@ def delete_tag(
             except ValueError as e:
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag não encontrada.")
+
+
+@router.put("/tags/{category}/{id}", response_model=TagResponse)
+def update_tag_by_category_path(
+    category: str,
+    id: int,
+    data: TagUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_tecnico_role),
+):
+    """Atualiza o nome de uma tag no endpoint segregado por categoria (Role: Técnico)."""
+    return _handle_update_tag(id=id, data=data, category=category, db=db)
+
+
+@router.put("/tags/{id}", response_model=TagResponse)
+def update_tag_by_query(
+    id: int,
+    data: TagUpdate,
+    category: str | None = Query(
+        default=None, description="Categoria da tag: tipo, localizacao, situacao, tipo_manutencao"
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_tecnico_role),
+):
+    """Atualiza o nome de uma tag exigindo parâmetro category via query string (Role: Técnico)."""
+    return _handle_update_tag(id=id, data=data, category=category, db=db)
+
+
+@router.delete("/tags/{category}/{id}", response_model=MessageResponse)
+def delete_tag_by_category_path(
+    category: str,
+    id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_tecnico_role),
+):
+    """Exclui logicamente uma tag no endpoint segregado por categoria (Role: Técnico)."""
+    return _handle_delete_tag(id=id, category=category, db=db)
+
+
+@router.delete("/tags/{id}", response_model=MessageResponse)
+def delete_tag_by_query(
+    id: int,
+    category: str | None = Query(
+        default=None, description="Categoria da tag: tipo, localizacao, situacao, tipo_manutencao"
+    ),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_tecnico_role),
+):
+    """Exclui logicamente uma tag exigindo parâmetro category via query string (Role: Técnico)."""
+    return _handle_delete_tag(id=id, category=category, db=db)
 
 
 @router.get("/{id}", response_model=EquipmentResponse)
@@ -350,13 +456,24 @@ def restore_equipment(
 @router.get("/{id}/windows-key", response_model=EquipmentSecretKeyResponse)
 def get_windows_key(
     id: int,
+    request: Request,
+    include_deleted: bool = Query(
+        default=False, description="Buscar também em equipamentos excluídos"
+    ),
     db: Session = Depends(get_db),
     current_user: User = Depends(require_tecnico_role),
 ):
     """Retorna a chave do produto do Windows decriptografada para o técnico autenticado (Role: Técnico)."""
+    client_ip = request.client.host if request.client else "unknown"
+    logger.info(
+        "Acesso à chave Windows do equipamento: user_id=%s, equipment_id=%s, ip=%s",
+        current_user.id,
+        id,
+        client_ip,
+    )
     use_case = GetDecryptedWindowsKeyUseCase(db)
     try:
-        return use_case.execute(id)
+        return use_case.execute(id, include_deleted=include_deleted)
     except KeyError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
 
@@ -483,5 +600,3 @@ def update_maintenance(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
-
-

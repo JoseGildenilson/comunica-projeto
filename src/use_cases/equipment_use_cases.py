@@ -565,7 +565,9 @@ class UpdateEquipmentUseCase:
             return equipment
         except StaleDataError as e:
             self.db.rollback()
-            raise ConflictError("O equipamento foi modificado concorrentemente por outro usuário.") from e
+            raise ConflictError(
+                "O equipamento foi modificado concorrentemente por outro usuário."
+            ) from e
         except IntegrityError as e:
             self.db.rollback()
             raise ConflictError("Conflito de unicidade ao atualizar equipamento.") from e
@@ -631,8 +633,10 @@ class GetDecryptedWindowsKeyUseCase:
     def __init__(self, db: Session):
         self.eq_repo = EquipmentRepository(db)
 
-    def execute(self, equipment_id: int) -> EquipmentSecretKeyResponse:
-        equipment = self.eq_repo.get_by_id(equipment_id, include_deleted=True)
+    def execute(
+        self, equipment_id: int, include_deleted: bool = False
+    ) -> EquipmentSecretKeyResponse:
+        equipment = self.eq_repo.get_by_id(equipment_id, include_deleted=include_deleted)
         if not equipment:
             raise KeyError(f"Equipamento com ID {equipment_id} não foi encontrado.")
         decrypted = decrypt_windows_product_key(equipment.windows_product_key_encrypted)
@@ -854,7 +858,9 @@ class MaintenancesUseCase:
             return maintenance
         except IntegrityError as e:
             self.db.rollback()
-            raise ConflictError("Já existe uma manutenção em andamento para este equipamento.") from e
+            raise ConflictError(
+                "Já existe uma manutenção em andamento para este equipamento."
+            ) from e
         except Exception:
             self.db.rollback()
             raise
@@ -989,6 +995,9 @@ class GetSuggestionsUseCase:
         )
 
 
+MAX_EXPORT_ROWS = 50_000
+
+
 class ExportEquipmentsUseCase:
     """Caso de uso para exportação de equipamentos em planilha Excel (.xlsx) estilizada."""
 
@@ -1016,6 +1025,11 @@ class ExportEquipmentsUseCase:
             sort_by=sort_by,
             sort_dir=sort_dir,
         )
+
+        if len(equipments) > MAX_EXPORT_ROWS:
+            raise ValueError(
+                f"O número de registros a exportar ({len(equipments)}) excede o limite máximo permitido de {MAX_EXPORT_ROWS:,} linhas."
+            )
 
         excel_bytes = generate_equipments_excel(equipments)
         now_str = datetime.now().strftime("%Y-%m-%d_%H%M")

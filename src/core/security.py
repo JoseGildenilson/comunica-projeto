@@ -3,33 +3,33 @@
 import base64
 from datetime import datetime, timedelta, timezone
 import hashlib
-import hmac
-import json
-import os
 from typing import Any, Dict
-from src.core.config import settings
+import uuid
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
+from cryptography.fernet import Fernet, MultiFernet
 import jwt
+
+from src.core.config import settings
 
 _argon2_hasher = PasswordHasher(time_cost=3, memory_cost=65536, parallelism=4)
 
-# Lista de revogação de tokens em memória (para tokens invalidados no logout)
-_revoked_tokens: set[str] = set()
+# Fallback de compatibilidade apenas para chamadas sem banco em testes unitários legados
+_test_fallback_revoked: set[str] = set()
 
 
 def revoke_token(token: str) -> None:
-    """Adiciona um token à lista de revogação."""
+    """Compatibilidade de teste: adiciona ao conjunto de revogação em memória."""
     if token:
-        _revoked_tokens.add(token.strip())
+        _test_fallback_revoked.add(token.strip())
 
 
 def is_token_revoked(token: str) -> bool:
-    """Verifica se um token consta na lista de revogação."""
+    """Compatibilidade de teste: verifica se token consta na revogação em memória."""
     if not token:
         return True
-    return token.strip() in _revoked_tokens
+    return token.strip() in _test_fallback_revoked
 
 
 def _base64url_encode(data: bytes) -> str:
@@ -46,34 +46,15 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
     """Verifica se a senha fornecida corresponde ao hash Argon2id."""
     if not hashed_password or not isinstance(hashed_password, str):
         return False
+    if not plain_password or not isinstance(plain_password, str):
+        return False
 
-    if hashed_password.startswith("$argon2"):
-        try:
-            return _argon2_hasher.verify(hashed_password, plain_password)
-        except Exception:
-            # Fallback para hashes gerados pela simulação scrypt
-            pass
-
-    # Compatibilidade retroativa para hashes legados
-    if hashed_password.startswith("$argon2id$v=19$m=65536,t=3,p=4$"):
-        try:
-            payload = hashed_password[len("$argon2id$v=19$m=65536,t=3,p=4$") :]
-            if "$" in payload:
-                salt_b64, stored_derived_b64 = payload.split("$", 1)
-            else:
-                salt_b64 = payload[:22]
-                stored_derived_b64 = payload[22:]
-
-            salt_padded = salt_b64 + "=" * (-len(salt_b64) % 4)
-            salt = base64.b64decode(salt_padded)
-            derived = hashlib.scrypt(
-                plain_password.encode(), salt=salt, n=16384, r=8, p=1, dklen=32
-            )
-            derived_b64 = base64.b64encode(derived).decode().rstrip("=")
-            return hmac.compare_digest(derived_b64, stored_derived_b64)
-        except Exception:
-            return False
-    return False
+    try:
+        return _argon2_hasher.verify(hashed_password, plain_password)
+    except VerifyMismatchError:
+        return False
+    except Exception:
+        return False
 
 
 def create_token(data: Dict[str, Any], expires_delta: timedelta, token_type: str = "access") -> str:
@@ -81,6 +62,8 @@ def create_token(data: Dict[str, Any], expires_delta: timedelta, token_type: str
     to_encode = data.copy()
     now = datetime.now(timezone.utc)
     expire = now + expires_delta
+    if "jti" not in to_encode:
+        to_encode["jti"] = str(uuid.uuid4())
     to_encode.update(
         {
             "exp": int(expire.timestamp()),
@@ -88,7 +71,7 @@ def create_token(data: Dict[str, Any], expires_delta: timedelta, token_type: str
             "type": token_type,
         }
     )
-    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    return jwt.encode(to_encode, settings.JWT_SECRET_KEY, algorithm=settings.ALGORITHM)
 
 
 def create_access_token(data: Dict[str, Any], expires_delta: timedelta | None = None) -> str:
@@ -104,44 +87,53 @@ def create_refresh_token(data: Dict[str, Any], expires_delta: timedelta | None =
 
 
 def decode_token(token: str) -> Dict[str, Any]:
-    """Decodifica e valida um token JWT. Lança ValueError se inválido, revogado ou expirado."""
-    if is_token_revoked(token):
-        raise ValueError("Token revogado.")
-
-    parts = token.split(".")
-    if len(parts) != 3:
-        raise ValueError("Token malformado")
-
-    header_b64, payload_b64, sig_b64 = parts
-    signing_input = f"{header_b64}.{payload_b64}".encode()
-    expected_sig = hmac.new(settings.SECRET_KEY.encode(), signing_input, hashlib.sha256).digest()
-    expected_sig_b64 = base64.urlsafe_b64encode(expected_sig).decode().rstrip("=")
-
-    if not hmac.compare_digest(sig_b64, expected_sig_b64):
-        raise ValueError("Assinatura do token inválida")
+    """Decodifica e valida um token JWT. Lança ValueError se inválido, malformado ou expirado."""
+    if not token or not isinstance(token, str):
+        raise ValueError("Token inválido ou expirado")
 
     try:
-        padding = "=" * (4 - (len(payload_b64) % 4))
-        payload_bytes = base64.urlsafe_b64decode(payload_b64 + padding)
-        payload = json.loads(payload_bytes.decode())
-    except Exception as e:
-        raise ValueError(f"Payload inválido: {str(e)}") from e
+        return jwt.decode(
+            token,
+            settings.JWT_SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+            options={"require": ["exp", "iat", "sub", "type", "jti"]},
+        )
+    except jwt.PyJWTError as e:
+        raise ValueError("Token inválido ou expirado") from e
 
-    now_ts = int(datetime.now(timezone.utc).timestamp())
-    if "exp" in payload and payload["exp"] < now_ts:
-        raise ValueError("Token expirado")
 
+def _derive_fernet_key(key_material: str, domain_salt: bytes = b"equipment-encryption:") -> bytes:
+    """Deriva chave Fernet de 32 bytes URL-safe a partir de material textual."""
     try:
-        return jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        decoded = base64.urlsafe_b64decode(key_material.encode("utf-8"))
+        if len(decoded) == 32:
+            return key_material.encode("utf-8")
     except Exception:
-        return payload
+        pass
+    digest = hashlib.sha256(domain_salt + key_material.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest)
 
 
 def _get_fernet():
-    from cryptography.fernet import Fernet
+    """Retorna instância de Fernet ou MultiFernet configurada com ENCRYPTION_KEY e rotação."""
+    if settings.ENCRYPTION_KEY:
+        primary_key = _derive_fernet_key(
+            settings.ENCRYPTION_KEY, domain_salt=b"equipment-encryption:"
+        )
+    else:
+        # Fallback legado para dev/test baseado em SECRET_KEY
+        digest = hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest()
+        primary_key = base64.urlsafe_b64encode(digest)
 
-    key = base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.encode("utf-8")).digest())
-    return Fernet(key)
+    primary_fernet = Fernet(primary_key)
+
+    if settings.ENCRYPTION_KEY_PREVIOUS:
+        prev_key = _derive_fernet_key(
+            settings.ENCRYPTION_KEY_PREVIOUS, domain_salt=b"equipment-encryption:"
+        )
+        return MultiFernet([primary_fernet, Fernet(prev_key)])
+
+    return primary_fernet
 
 
 def encrypt_windows_product_key(plain_key: str | None) -> str | None:

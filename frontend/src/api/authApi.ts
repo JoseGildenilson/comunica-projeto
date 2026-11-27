@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { LoginRequest, TokenResponse, User, MessageResponse } from '../types/auth';
+import { applyCsrfInterceptor } from './axiosClient';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -10,6 +11,8 @@ export const api = axios.create({
     'Content-Type': 'application/json',
   },
 });
+
+applyCsrfInterceptor(api);
 
 export const authApi = {
   login: async (credentials: LoginRequest): Promise<TokenResponse> => {

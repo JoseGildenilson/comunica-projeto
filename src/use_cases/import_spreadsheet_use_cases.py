@@ -1,6 +1,7 @@
 """Casos de uso para pré-visualização e execução de importação de planilhas."""
 
 from datetime import datetime, timezone
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 from src.core.security import encrypt_windows_product_key
 from src.domain.models import (
@@ -10,6 +11,8 @@ from src.domain.models import (
     EquipmentStatus,
     MaintenanceType,
     EquipmentMaintenance,
+    EquipmentMovement,
+    User,
 )
 from src.domain.schemas import (
     SpreadsheetImportPreviewResponse,
@@ -21,6 +24,7 @@ from src.infrastructure.repositories import (
     EquipmentRepository,
     CatalogsRepository,
     EquipmentMaintenanceRepository,
+    EquipmentMovementRepository,
 )
 from src.infrastructure.spreadsheet_parser import parse_spreadsheet
 
@@ -74,8 +78,14 @@ class ExecuteSpreadsheetImportUseCase:
         self.equipment_repo = EquipmentRepository(db)
         self.cat_repo = CatalogsRepository(db)
         self.maintenance_repo = EquipmentMaintenanceRepository(db)
+        self.movement_repo = EquipmentMovementRepository(db)
 
-    def execute(self, file_bytes: bytes, filename: str) -> SpreadsheetImportResultResponse:
+    def execute(
+        self,
+        file_bytes: bytes,
+        filename: str,
+        performed_by_user_id: int | None = None,
+    ) -> SpreadsheetImportResultResponse:
         parsed = parse_spreadsheet(file_bytes, filename)
 
         if not parsed.rows:
@@ -149,7 +159,33 @@ class ExecuteSpreadsheetImportUseCase:
                 if equipment is not None:
                     # Atualiza registro existente
                     if equipment.deleted_at is not None:
+                        conflicts = self.equipment_repo.check_restoration_conflicts(equipment)
+                        if conflicts:
+                            raise ValueError(
+                                f"Conflito ao restaurar equipamento ID {equipment.id} na importação: {'; '.join(conflicts)}"
+                            )
                         self.equipment_repo.restore(equipment)
+
+                    # Trilha de auditoria caso o setor seja alterado
+                    old_sector_id = equipment.sector_id
+                    new_sector_id = sector.id
+                    if old_sector_id != new_sector_id:
+                        actor_id = performed_by_user_id
+                        if actor_id is None:
+                            actor_id = self.db.execute(
+                                select(User.id).order_by(User.id).limit(1)
+                            ).scalar()
+                        if actor_id is not None:
+                            movement = EquipmentMovement(
+                                equipment_id=equipment.id,
+                                origin_sector_id=old_sector_id,
+                                destination_sector_id=new_sector_id,
+                                movement_date=datetime.now(timezone.utc),
+                                performed_by_user_id=actor_id,
+                                notes="Movimentação registrada automaticamente via importação de planilha (upsert).",
+                            )
+                            self.movement_repo.create(movement)
+
                     equipment.equipment_type_id = eq_type.id
                     equipment.sector_id = sector.id
                     equipment.status_id = status.id

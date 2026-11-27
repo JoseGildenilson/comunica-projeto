@@ -5,7 +5,7 @@ O controle de transação é feito no nível do caso de uso ou rota HTTP.
 """
 
 from datetime import datetime, timedelta, timezone
-from typing import Type, TypeVar
+from typing import Type, TypeVar, Literal
 from sqlalchemy import select, update, func, or_, desc, asc
 from sqlalchemy.orm import Session, selectinload
 from src.domain.models import (
@@ -19,6 +19,26 @@ from src.domain.models import (
     EquipmentMovement,
     EquipmentMaintenance,
 )
+
+EquipmentSortBy = Literal[
+    "created_at", "updated_at", "patrimony_number", "serial_number", "brand", "model", "hostname"
+]
+ALLOWED_SORT_COLUMNS = {
+    "created_at": Equipment.created_at,
+    "updated_at": Equipment.updated_at,
+    "patrimony_number": Equipment.patrimony_number,
+    "serial_number": Equipment.serial_number,
+    "brand": Equipment.brand,
+    "model": Equipment.model,
+    "hostname": Equipment.hostname,
+}
+MAX_LIST_FILTER_ITEMS = 100
+
+
+def escape_like(value: str) -> str:
+    """Escapa caracteres especiais de LIKE/ILIKE (\\, %, _)."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
 
 T = TypeVar("T", EquipmentType, Sector, EquipmentStatus, MaintenanceType)
 
@@ -381,14 +401,24 @@ class EquipmentRepository:
             if val is None:
                 return []
             if isinstance(val, list):
-                return [int(v) for v in val if v is not None]
+                res = [int(v) for v in val if v is not None]
+                if len(res) > MAX_LIST_FILTER_ITEMS:
+                    raise ValueError(
+                        f"Filtro excede o número máximo permitido de {MAX_LIST_FILTER_ITEMS} itens."
+                    )
+                return res
             return [int(val)]
 
         def normalize_str_list(val: list[str] | str | None) -> list[str]:
             if val is None:
                 return []
             if isinstance(val, list):
-                return [v.strip() for v in val if v and v.strip()]
+                res = [v.strip() for v in val if v and v.strip()]
+                if len(res) > MAX_LIST_FILTER_ITEMS:
+                    raise ValueError(
+                        f"Filtro excede o número máximo permitido de {MAX_LIST_FILTER_ITEMS} itens."
+                    )
+                return res
             return [val.strip()] if val and val.strip() else []
 
         types = normalize_int_list(equipment_type_ids)
@@ -406,25 +436,37 @@ class EquipmentRepository:
         patrimonies = normalize_str_list(patrimony_number)
         if patrimonies:
             query = query.where(
-                or_(*[Equipment.patrimony_number.ilike(f"%{p}%") for p in patrimonies])
+                or_(
+                    *[
+                        Equipment.patrimony_number.ilike(f"%{escape_like(p)}%", escape="\\")
+                        for p in patrimonies
+                    ]
+                )
             )
 
         serials = normalize_str_list(serial_number)
         if serials:
-            query = query.where(or_(*[Equipment.serial_number.ilike(f"%{s}%") for s in serials]))
-
-        if search and search.strip():
-            pat = f"%{search.strip()}%"
             query = query.where(
                 or_(
-                    Equipment.description.ilike(pat),
-                    Equipment.brand.ilike(pat),
-                    Equipment.model.ilike(pat),
-                    Equipment.patrimony_number.ilike(pat),
-                    Equipment.serial_number.ilike(pat),
-                    Equipment.hostname.ilike(pat),
-                    Equipment.printer_identifier.ilike(pat),
-                    Equipment.notes.ilike(pat),
+                    *[
+                        Equipment.serial_number.ilike(f"%{escape_like(s)}%", escape="\\")
+                        for s in serials
+                    ]
+                )
+            )
+
+        if search and search.strip():
+            pat = f"%{escape_like(search.strip())}%"
+            query = query.where(
+                or_(
+                    Equipment.description.ilike(pat, escape="\\"),
+                    Equipment.brand.ilike(pat, escape="\\"),
+                    Equipment.model.ilike(pat, escape="\\"),
+                    Equipment.patrimony_number.ilike(pat, escape="\\"),
+                    Equipment.serial_number.ilike(pat, escape="\\"),
+                    Equipment.hostname.ilike(pat, escape="\\"),
+                    Equipment.printer_identifier.ilike(pat, escape="\\"),
+                    Equipment.notes.ilike(pat, escape="\\"),
                 )
             )
 
@@ -445,6 +487,12 @@ class EquipmentRepository:
         include_deleted: bool = False,
     ) -> tuple[list[Equipment], int]:
         """Retorna equipamentos paginados e filtrados com contagem total."""
+        if sort_by not in ALLOWED_SORT_COLUMNS:
+            raise ValueError(
+                f"Campo de ordenação '{sort_by}' inválido. Permitidos: {', '.join(sorted(ALLOWED_SORT_COLUMNS.keys()))}."
+            )
+        sort_column = ALLOWED_SORT_COLUMNS[sort_by]
+
         query = self._build_filter_query(
             equipment_type_ids=equipment_type_ids,
             sector_ids=sector_ids,
@@ -458,7 +506,6 @@ class EquipmentRepository:
         count_stmt = select(func.count()).select_from(query.subquery())
         total = self.db.execute(count_stmt).scalar() or 0
 
-        sort_column = getattr(Equipment, sort_by, Equipment.created_at)
         if sort_dir.lower() == "asc":
             query = query.order_by(asc(sort_column))
         else:
@@ -483,6 +530,12 @@ class EquipmentRepository:
         include_deleted: bool = False,
     ) -> list[Equipment]:
         """Retorna todos os equipamentos filtrados sem paginação com relacionamentos e manutenções."""
+        if sort_by not in ALLOWED_SORT_COLUMNS:
+            raise ValueError(
+                f"Campo de ordenação '{sort_by}' inválido. Permitidos: {', '.join(sorted(ALLOWED_SORT_COLUMNS.keys()))}."
+            )
+        sort_column = ALLOWED_SORT_COLUMNS[sort_by]
+
         query = self._build_filter_query(
             equipment_type_ids=equipment_type_ids,
             sector_ids=sector_ids,
@@ -498,7 +551,6 @@ class EquipmentRepository:
             selectinload(Equipment.movements),
         )
 
-        sort_column = getattr(Equipment, sort_by, Equipment.created_at)
         if sort_dir.lower() == "asc":
             query = query.order_by(asc(sort_column))
         else:
@@ -532,12 +584,13 @@ class EquipmentRepository:
         if column is None:
             return []
 
+        escaped_prefix = escape_like(prefix)
         stmt = (
             select(column)
             .where(
                 Equipment.deleted_at.is_(None),
                 column.is_not(None),
-                column.ilike(f"{prefix}%"),
+                column.ilike(f"{escaped_prefix}%", escape="\\"),
             )
             .distinct()
             .order_by(asc(column))

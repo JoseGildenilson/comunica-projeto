@@ -48,10 +48,16 @@ export class ErrorBoundary extends Component<Props, State> {
               </p>
             </div>
 
-            {this.state.error?.message && (
-              <div className="p-3 bg-[#121212] border border-[#333333] rounded-lg text-left overflow-x-auto text-[11px] font-mono text-red-300">
-                {this.state.error.message}
-              </div>
+            {import.meta.env.PROD ? (
+              <p className="text-xs text-zinc-400">
+                Ocorreu uma falha inesperada na interface. Por favor, tente recarregar a página ou contate o suporte de TI se o problema persistir.
+              </p>
+            ) : (
+              this.state.error?.message && (
+                <div className="p-3 bg-[#121212] border border-[#333333] rounded-lg text-left overflow-x-auto text-[11px] font-mono text-red-300">
+                  {this.state.error.message}
+                </div>
+              )
             )}
 
             <div className="flex items-center justify-center gap-3 pt-2">

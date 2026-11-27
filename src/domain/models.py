@@ -74,9 +74,7 @@ class EquipmentType(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_equipment_types_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_equipment_types_name_lower", func.lower(name), unique=True),)
 
 
 class Sector(Base):
@@ -97,9 +95,7 @@ class Sector(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_sectors_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_sectors_name_lower", func.lower(name), unique=True),)
 
 
 class EquipmentStatus(Base):
@@ -120,9 +116,7 @@ class EquipmentStatus(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_equipment_statuses_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_equipment_statuses_name_lower", func.lower(name), unique=True),)
 
 
 class MaintenanceType(Base):
@@ -143,9 +137,7 @@ class MaintenanceType(Base):
         default=None,
     )
 
-    __table_args__ = (
-        Index("uq_maintenance_types_name_lower", func.lower(name), unique=True),
-    )
+    __table_args__ = (Index("uq_maintenance_types_name_lower", func.lower(name), unique=True),)
 
 
 class User(Base):
@@ -405,4 +397,22 @@ class EquipmentMaintenance(Base):
     maintenance_type: Mapped["MaintenanceType"] = relationship("MaintenanceType")
     performed_by_user: Mapped["User | None"] = relationship(
         "User", foreign_keys=[performed_by_user_id]
+    )
+
+
+class RevokedToken(Base):
+    """Modelo ORM representando tokens JWT revogados antes do vencimento natural."""
+
+    __tablename__ = "revoked_tokens"
+
+    jti: Mapped[str] = mapped_column(String(255), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        index=True,
+        nullable=False,
+    )
+    revoked_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
     )

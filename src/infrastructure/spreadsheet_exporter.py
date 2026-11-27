@@ -89,7 +89,10 @@ def _sanitize_formula_value(val: str | None) -> str:
     if val is None:
         return ""
     val_str = str(val)
-    if val_str.startswith(("=", "+", "-", "@")):
+    if not val_str:
+        return ""
+    # Prefixar se começar com caracteres de controle ou se lstrip() começar com fórmula
+    if val_str.startswith(("\t", "\r", "\n")) or val_str.lstrip().startswith(("=", "+", "-", "@")):
         return f"'{val_str}"
     return val_str
 

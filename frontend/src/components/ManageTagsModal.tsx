@@ -202,7 +202,7 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
     setSavingEdit(true);
 
     try {
-      await equipmentApi.updateTag(tagId, editingTagName.trim());
+      await equipmentApi.updateTag(tagId, editingTagName.trim(), activeCategory);
       setEditingTagId(null);
       setEditingTagName('');
       setSuccessMsg('Tag renomeada com sucesso.');
@@ -220,7 +220,7 @@ export const ManageTagsModal: React.FC<ManageTagsModalProps> = ({
     setSuccessMsg(null);
 
     try {
-      await equipmentApi.deleteTag(tagId);
+      await equipmentApi.deleteTag(tagId, activeCategory);
       setDeletingTagId(null);
       setSuccessMsg('Tag excluída com sucesso.');
       await fetchTags();

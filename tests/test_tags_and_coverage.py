@@ -359,13 +359,13 @@ def test_core_security_and_repositories_edges(db_session: Session):
     assert is_token_revoked(None) is True
     assert is_token_revoked("unknown_token_xyz") is False
 
-    # 2. decode_token fallback quando jwt.decode falha mas decode básico funcionou
+    # 2. decode_token rejeita token quando jwt.decode falha (sem fallback inseguro)
     from unittest.mock import patch
     import jwt
     token = create_access_token(data={"sub": "123", "role": "tecnico"})
     with patch("jwt.decode", side_effect=jwt.InvalidTokenError("Mock fail")):
-        payload = decode_token(token)
-        assert payload["sub"] == "123"
+        with pytest.raises(ValueError, match="Token inválido ou expirado"):
+            decode_token(token)
 
     # 3. LoginAttemptRepository com email vazio
     repo = LoginAttemptRepository(db_session)

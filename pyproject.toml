@@ -20,6 +20,7 @@ dependencies = [
     "cryptography>=50.0.2",
     "argon2-cffi>=25.1.0",
     "pyjwt>=2.15.1",
+    "defusedxml>=0.7.1",
 ]
 
 [project.optional-dependencies]

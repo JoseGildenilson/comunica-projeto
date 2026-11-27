@@ -3,8 +3,8 @@
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from src.core.database import get_db
-from src.core.security import decode_token
-from src.domain.models import User
+from src.core.security import decode_token, is_token_revoked
+from src.domain.models import RevokedToken, User
 from src.infrastructure.repositories import UserRepository
 
 
@@ -23,18 +23,27 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
             detail="Token de acesso ausente.",
         )
 
+    # Decodificação e validação com mensagem genérica (INFO-01 / MED-02)
     try:
         payload = decode_token(token)
-    except ValueError as e:
+    except ValueError:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail=f"Token inválido ou expirado: {str(e)}",
+            detail="Token inválido ou expirado.",
         )
 
     if payload.get("type") != "access":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Tipo de token inválido para autorização.",
+        )
+
+    # Verificação de revogação no banco de dados e fallback de teste
+    jti = payload.get("jti")
+    if (jti and db.get(RevokedToken, jti) is not None) or is_token_revoked(token):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token inválido ou expirado.",
         )
 
     user_id_str = payload.get("sub")
@@ -55,7 +64,7 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user_repo = UserRepository(db)
     user = user_repo.get_by_id(user_id)
 
-    if not user or not user.is_active:
+    if not user or not user.is_active or user.deleted_at is not None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Usuário inativo ou não encontrado.",

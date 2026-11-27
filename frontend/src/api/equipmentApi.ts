@@ -8,6 +8,7 @@ import {
   EquipmentMovement,
   EquipmentTag,
 } from '../types/equipment';
+import { applyCsrfInterceptor } from './axiosClient';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '';
 
@@ -18,6 +19,17 @@ export const equipmentHttpClient = axios.create({
     'Content-Type': 'application/json',
   },
 });
+
+applyCsrfInterceptor(equipmentHttpClient);
+
+export const CATEGORY_ENDPOINT_MAP: Record<string, string> = {
+  tipo: '/api/v1/equipment-types',
+  localizacao: '/api/v1/sectors',
+  situacao: '/api/v1/equipment-statuses',
+  tipo_manutencao: '/api/v1/maintenance-types',
+};
+
+const tagCategoryCache = new Map<number, string>();
 
 export const equipmentApi = {
   getEquipments: async (params?: EquipmentFilterParams): Promise<EquipmentListResponse> => {
@@ -49,21 +61,49 @@ export const equipmentApi = {
     const response = await equipmentHttpClient.get<EquipmentTag[]>('/tags', {
       params: category ? { category } : undefined,
     });
+    if (Array.isArray(response.data)) {
+      for (const item of response.data) {
+        if (item && item.id && item.category) {
+          tagCategoryCache.set(item.id, item.category);
+        }
+      }
+    }
     return response.data;
   },
 
   createTag: async (category: string, name: string): Promise<EquipmentTag> => {
     const response = await equipmentHttpClient.post<EquipmentTag>('/tags', { category, name });
+    if (response.data && response.data.id) {
+      tagCategoryCache.set(response.data.id, category);
+    }
     return response.data;
   },
 
-  updateTag: async (id: number, name: string): Promise<EquipmentTag> => {
-    const response = await equipmentHttpClient.put<EquipmentTag>(`/tags/${id}`, { name });
-    return response.data;
+  updateTag: async (id: number, name: string, category?: string): Promise<EquipmentTag> => {
+    const resolvedCategory = category || tagCategoryCache.get(id) || 'tipo';
+    const basePath = CATEGORY_ENDPOINT_MAP[resolvedCategory.toLowerCase()] || '/api/v1/equipment-types';
+    const response = await equipmentHttpClient.put<any>(
+      `${basePath}/${id}`,
+      { name },
+      { baseURL: API_BASE_URL }
+    );
+    return {
+      id,
+      category: resolvedCategory,
+      name: response.data?.name ?? name,
+      created_at: response.data?.created_at ?? new Date().toISOString(),
+      ...response.data,
+    };
   },
 
-  deleteTag: async (id: number): Promise<{ message: string }> => {
-    const response = await equipmentHttpClient.delete<{ message: string }>(`/tags/${id}`);
+  deleteTag: async (id: number, category?: string): Promise<{ message: string }> => {
+    const resolvedCategory = category || tagCategoryCache.get(id) || 'tipo';
+    const basePath = CATEGORY_ENDPOINT_MAP[resolvedCategory.toLowerCase()] || '/api/v1/equipment-types';
+    const response = await equipmentHttpClient.delete<{ message: string }>(
+      `${basePath}/${id}`,
+      { baseURL: API_BASE_URL }
+    );
+    tagCategoryCache.delete(id);
     return response.data;
   },
 
@@ -152,5 +192,3 @@ export const equipmentApi = {
     return { data: response.data, filename };
   },
 };
-
-

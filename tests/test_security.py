@@ -42,24 +42,12 @@ def test_password_hashing_entropy_and_dynamic_salt():
 
 
 def test_verify_password_fallback_formats_and_exceptions():
-    """Testa compatibilidade com hash com delimitador $, legado sem divisor $ e tratamento de exceções."""
-    import hashlib
-    salt = b"1234567890abcdef"
-    salt_b64 = base64.b64encode(salt).decode().rstrip("=")
-    derived = hashlib.scrypt(b"minhasenha", salt=salt, n=16384, r=8, p=1, dklen=32)
-    derived_b64 = base64.b64encode(derived).decode().rstrip("=")
+    """Testa que verify_password valida hashes Argon2id oficiais e rejeita formatos legados scrypt (CRIT-02)."""
+    # Formato legado scrypt deve retornar False (fallback inseguro removido)
+    fake_scrypt_hash = "$argon2id$v=19$m=65536,t=3,p=4$1234567890abcdef$derived"
+    assert verify_password("minhasenha", fake_scrypt_hash) is False
 
-    # Formato com delimitador $
-    hash_with_dollar = f"$argon2id$v=19$m=65536,t=3,p=4${salt_b64}${derived_b64}"
-    assert verify_password("minhasenha", hash_with_dollar) is True
-    assert verify_password("senhaerrada", hash_with_dollar) is False
-
-    # Formato legado sem delimitador $
-    hash_without_dollar = f"$argon2id$v=19$m=65536,t=3,p=4${salt_b64}{derived_b64}"
-    assert verify_password("minhasenha", hash_without_dollar) is True
-    assert verify_password("senhaerrada", hash_without_dollar) is False
-
-    # Hash corrompido que dispara exceção dentro do bloco try
+    # Hash corrompido que dispara exceção no hasher
     broken_hash = "$argon2id$v=19$m=65536,t=3,p=4$===invalid_base64_salt===$$$"
     assert verify_password("minhasenha", broken_hash) is False
 
@@ -73,6 +61,8 @@ def test_verify_password_fallback_formats_and_exceptions():
     assert generated_hash.startswith("$argon2id$v=19$m=65536,t=3,p=4$")
     assert generated_hash.count("$") == 5
     assert verify_password("minhasenha", generated_hash) is True
+    assert verify_password("senhaerrada", generated_hash) is False
+
 
 
 
@@ -115,10 +105,10 @@ def test_jwt_expired_token():
 
 def test_jwt_invalid_token_format_or_signature():
     """Testa a decodificação de tokens com formato ou assinatura inválida."""
-    with pytest.raises(ValueError, match="malformado"):
+    with pytest.raises(ValueError, match="Token inválido ou expirado"):
         decode_token("token_invalido_sem_pontos")
 
-    with pytest.raises(ValueError, match="Assinatura"):
+    with pytest.raises(ValueError, match="Token inválido ou expirado"):
         decode_token("header.payload.assinatura_falsa")
 
 
@@ -135,83 +125,99 @@ def test_jwt_invalid_payload_json():
 
     bad_token = f"{header_b64}.{invalid_payload_b64}.{sig_b64}"
 
-    with pytest.raises(ValueError, match="Payload inválido"):
+    with pytest.raises(ValueError, match="Token inválido ou expirado"):
         decode_token(bad_token)
 
 
+
 def test_extract_client_ip_trusted_and_untrusted():
-    """Testa a extração de IP garantindo que apenas proxies confiáveis tenham cabeçalhos aceitos (TASK-QA-03)."""
+    """Testa a extração de IP garantindo que apenas proxies configurados em settings.TRUSTED_PROXIES tenham cabeçalhos aceitos (TASK-QA-03 / HIGH-02)."""
     from starlette.requests import Request
-    from src.api.routes import _extract_client_ip
+    from src.core.config import settings
+    from src.api.routes import _extract_client_ip, _is_trusted_proxy
 
-    def build_req(client_host, headers=None):
-        raw_headers = []
-        for k, v in (headers or {}).items():
-            raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
-        scope = {
-            "type": "http",
-            "client": (client_host, 12345) if client_host is not None else None,
-            "headers": raw_headers,
-        }
-        return Request(scope)
+    # Configura proxies confiáveis para o teste
+    orig_trusted = settings.TRUSTED_PROXIES
+    settings.TRUSTED_PROXIES = [
+        "127.0.0.1",
+        "::1",
+        "localhost",
+        "testserver",
+        "172.16.0.0/12",
+        "10.0.0.0/8",
+        "192.168.0.0/16",
+    ]
+    try:
+        def build_req(client_host, headers=None):
+            raw_headers = []
+            for k, v in (headers or {}).items():
+                raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+            scope = {
+                "type": "http",
+                "client": (client_host, 12345) if client_host is not None else None,
+                "headers": raw_headers,
+            }
+            return Request(scope)
 
-    # 1. Host não confiável tenta forjar X-Forwarded-For e X-Real-IP -> cabeçalhos devem ser ignorados
-    untrusted_req = build_req("198.51.100.2", {"X-Forwarded-For": "203.0.113.1", "X-Real-IP": "203.0.113.2"})
-    assert _extract_client_ip(untrusted_req) == "198.51.100.2"
+        # 1. Host não confiável tenta forjar X-Forwarded-For e X-Real-IP -> cabeçalhos devem ser ignorados
+        untrusted_req = build_req("198.51.100.2", {"X-Forwarded-For": "203.0.113.1", "X-Real-IP": "203.0.113.2"})
+        assert _extract_client_ip(untrusted_req) == "198.51.100.2"
 
-    # 2. Proxy confiável (127.0.0.1) com X-Forwarded-For contendo múltiplos IPs -> extrai o primeiro
-    trusted_req_xff = build_req("127.0.0.1", {"X-Forwarded-For": "203.0.113.195, 10.0.0.1"})
-    assert _extract_client_ip(trusted_req_xff) == "203.0.113.195"
+        # 2. Proxy confiável (127.0.0.1) com X-Forwarded-For contendo múltiplos IPs -> extrai o primeiro
+        trusted_req_xff = build_req("127.0.0.1", {"X-Forwarded-For": "203.0.113.195, 10.0.0.1"})
+        assert _extract_client_ip(trusted_req_xff) == "203.0.113.195"
 
-    # 3. Proxy confiável (testserver) com X-Real-IP -> extrai X-Real-IP
-    trusted_req_real_ip = build_req("testserver", {"X-Real-IP": "198.51.100.77"})
-    assert _extract_client_ip(trusted_req_real_ip) == "198.51.100.77"
+        # 3. Proxy confiável (testserver) com X-Real-IP -> extrai X-Real-IP
+        trusted_req_real_ip = build_req("testserver", {"X-Real-IP": "198.51.100.77"})
+        assert _extract_client_ip(trusted_req_real_ip) == "198.51.100.77"
 
-    # 4. Proxy confiável sem nenhum cabeçalho de proxy -> retorna o próprio host
-    trusted_req_direct = build_req("localhost")
-    assert _extract_client_ip(trusted_req_direct) == "localhost"
+        # 4. Proxy confiável sem nenhum cabeçalho de proxy -> retorna o próprio host
+        trusted_req_direct = build_req("localhost")
+        assert _extract_client_ip(trusted_req_direct) == "localhost"
 
-    # 5. Request sem client -> fallback seguro para 127.0.0.1
-    no_client_req = build_req(None)
-    assert _extract_client_ip(no_client_req) == "127.0.0.1"
+        # 5. Request sem client -> fallback seguro para 127.0.0.1
+        no_client_req = build_req(None)
+        assert _extract_client_ip(no_client_req) == "127.0.0.1"
 
-    # 6. Proxy confiável Docker bridge (172.20.0.3) com X-Real-IP -> extrai X-Real-IP
-    docker_req_real_ip = build_req("172.20.0.3", {"X-Real-IP": "203.0.113.50"})
-    assert _extract_client_ip(docker_req_real_ip) == "203.0.113.50"
+        # 6. Proxy confiável Docker bridge (172.20.0.3) com X-Real-IP -> extrai X-Real-IP
+        docker_req_real_ip = build_req("172.20.0.3", {"X-Real-IP": "203.0.113.50"})
+        assert _extract_client_ip(docker_req_real_ip) == "203.0.113.50"
 
-    # 7. Proxy confiável (172.20.0.3) com X-Forwarded-For contendo prefixo forjado -> extrai o IP real do cliente (à direita)
-    docker_req_spoofed = build_req("172.20.0.3", {"X-Forwarded-For": "10.99.0.1, 1.2.3.4"})
-    assert _extract_client_ip(docker_req_spoofed) == "1.2.3.4"
+        # 7. Proxy confiável (172.20.0.3) com X-Forwarded-For contendo prefixo forjado -> extrai o IP real do cliente (à direita)
+        docker_req_spoofed = build_req("172.20.0.3", {"X-Forwarded-For": "10.99.0.1, 1.2.3.4"})
+        assert _extract_client_ip(docker_req_spoofed) == "1.2.3.4"
 
-    # 8. Proxy confiável onde todos os IPs em X-Forwarded-For são privados -> retorna o IP original interno (primeiro)
-    internal_chain_req = build_req("172.20.0.3", {"X-Forwarded-For": "10.0.0.1, 10.0.0.2"})
-    assert _extract_client_ip(internal_chain_req) == "10.0.0.1"
+        # 8. Proxy confiável onde todos os IPs em X-Forwarded-For são privados -> retorna o IP original interno (primeiro)
+        internal_chain_req = build_req("172.20.0.3", {"X-Forwarded-For": "10.0.0.1, 10.0.0.2"})
+        assert _extract_client_ip(internal_chain_req) == "10.0.0.1"
 
-    # 9. Proxy confiável com X-Real-IP contendo apenas espaços -> cai para X-Forwarded-For ou host
-    empty_real_ip_req = build_req("127.0.0.1", {"X-Real-IP": "   ", "X-Forwarded-For": "203.0.113.77"})
-    assert _extract_client_ip(empty_real_ip_req) == "203.0.113.77"
+        # 9. Proxy confiável com X-Real-IP contendo apenas espaços -> cai para X-Forwarded-For ou host
+        empty_real_ip_req = build_req("127.0.0.1", {"X-Real-IP": "   ", "X-Forwarded-For": "203.0.113.77"})
+        assert _extract_client_ip(empty_real_ip_req) == "203.0.113.77"
 
-    # 10. Proxy confiável com X-Forwarded-For contendo apenas espaços -> cai para client_host
-    empty_xff_req = build_req("127.0.0.1", {"X-Forwarded-For": "   "})
-    assert _extract_client_ip(empty_xff_req) == "127.0.0.1"
+        # 10. Proxy confiável com X-Forwarded-For contendo apenas espaços -> cai para client_host
+        empty_xff_req = build_req("127.0.0.1", {"X-Forwarded-For": "   "})
+        assert _extract_client_ip(empty_xff_req) == "127.0.0.1"
 
-    # 11. Host não resolvível / inválido -> não é proxy confiável e não dispara exceção
-    invalid_host_req = build_req("invalid_hostname_format", {"X-Real-IP": "1.2.3.4"})
-    assert _extract_client_ip(invalid_host_req) == "invalid_hostname_format"
+        # 11. Host não resolvível / inválido -> não é proxy confiável e não dispara exceção
+        invalid_host_req = build_req("invalid_hostname_format", {"X-Real-IP": "1.2.3.4"})
+        assert _extract_client_ip(invalid_host_req) == "invalid_hostname_format"
 
-    # 12. Validação direta do helper _is_trusted_proxy
-    from src.api.routes import _is_trusted_proxy
-    assert _is_trusted_proxy("") is False
-    assert _is_trusted_proxy(None) is False
-    assert _is_trusted_proxy("127.0.0.1") is True
-    assert _is_trusted_proxy("::1") is True
-    assert _is_trusted_proxy("localhost") is True
-    assert _is_trusted_proxy("testserver") is True
-    assert _is_trusted_proxy("172.20.0.5") is True
-    assert _is_trusted_proxy("10.10.10.10") is True
-    assert _is_trusted_proxy("192.168.1.1") is True
-    assert _is_trusted_proxy("203.0.113.1") is False
-    assert _is_trusted_proxy("not-an-ip") is False
+        # 12. Validação direta do helper _is_trusted_proxy
+        assert _is_trusted_proxy("") is False
+        assert _is_trusted_proxy(None) is False
+        assert _is_trusted_proxy("127.0.0.1") is True
+        assert _is_trusted_proxy("::1") is True
+        assert _is_trusted_proxy("localhost") is True
+        assert _is_trusted_proxy("testserver") is True
+        assert _is_trusted_proxy("172.20.0.5") is True
+        assert _is_trusted_proxy("10.10.10.10") is True
+        assert _is_trusted_proxy("192.168.1.1") is True
+        assert _is_trusted_proxy("203.0.113.1") is False
+        assert _is_trusted_proxy("not-an-ip") is False
+    finally:
+        settings.TRUSTED_PROXIES = orig_trusted
+
 
 
 def test_login_rate_limiting_blocks_spoofed_x_forwarded_for(db_session):
@@ -253,6 +259,10 @@ def test_login_rate_limiting_blocks_spoofed_x_forwarded_for_through_trusted_prox
     from starlette.testclient import TestClient
     from src.main import app
     from src.core.database import get_db
+    from src.core.config import settings
+
+    orig_proxies = settings.TRUSTED_PROXIES
+    settings.TRUSTED_PROXIES = ["172.20.0.0/16"]
 
     def _override_get_db():
         yield db_session
@@ -289,6 +299,8 @@ def test_login_rate_limiting_blocks_spoofed_x_forwarded_for_through_trusted_prox
         assert legit_resp.status_code == 401
     finally:
         app.dependency_overrides.clear()
+        settings.TRUSTED_PROXIES = orig_proxies
+
 
 
 def test_windows_product_key_encryption_decryption_and_masking():
@@ -319,3 +331,58 @@ def test_windows_product_key_encryption_decryption_and_masking():
     assert decrypt_windows_product_key(None) is None
     assert decrypt_windows_product_key("") is None
     assert decrypt_windows_product_key("   ") is None
+
+
+def test_multifernet_encryption_key_rotation():
+    """Testa o suporte a MultiFernet quando ENCRYPTION_KEY_PREVIOUS está configurada (CRIT-01)."""
+    from unittest.mock import patch
+    from src.core.config import settings
+
+    old_key = "antiga-chave-secreta-de-32-chars-longa"
+    new_key = "nova-chave-secreta-de-32-chars-longa"
+
+    with patch.object(settings, "ENCRYPTION_KEY", old_key), patch.object(settings, "ENCRYPTION_KEY_PREVIOUS", None):
+        plain = "WINDOWS-PRODUCT-KEY-OLD-KEY"
+        encrypted_with_old = encrypt_windows_product_key(plain)
+
+    # Com a chave nova e a antiga como previous, deve decriptar dados encriptados com a chave antiga
+    with patch.object(settings, "ENCRYPTION_KEY", new_key), patch.object(settings, "ENCRYPTION_KEY_PREVIOUS", old_key):
+        decrypted = decrypt_windows_product_key(encrypted_with_old)
+        assert decrypted == plain
+
+        # E nova encriptação usa a nova chave
+        new_encrypted = encrypt_windows_product_key("NOVA-CHAVE-TESTE")
+        assert decrypt_windows_product_key(new_encrypted) == "NOVA-CHAVE-TESTE"
+
+
+def test_settings_production_validation_strict():
+    """Testa validações rigorosas de Settings em produção (CRIT-01 / LOW-03)."""
+    from src.core.config import Settings
+
+    # Rejeita chaves idênticas em produção
+    with pytest.raises(RuntimeError, match="distintas"):
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="chave-de-producao-verdadeiramente-segura-e-longa-32-chars",
+            JWT_SECRET_KEY="chave-compartilhada-insegura-32-chars-longa",
+            ENCRYPTION_KEY="chave-compartilhada-insegura-32-chars-longa",
+        )
+
+    # Rejeita chaves curtas (< 32 caracteres)
+    with pytest.raises(RuntimeError, match="no mínimo 32 caracteres"):
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="chave-de-producao-verdadeiramente-segura-e-longa-32-chars",
+            JWT_SECRET_KEY="curta",
+            ENCRYPTION_KEY="chave-de-criptografia-longa-suficiente-32-chars",
+        )
+
+    # Rejeita placeholders conhecidos
+    with pytest.raises(RuntimeError, match="conhecidos/inseguros"):
+        Settings(
+            ENVIRONMENT="production",
+            SECRET_KEY="chave-de-producao-verdadeiramente-segura-e-longa-32-chars",
+            JWT_SECRET_KEY="super-secret-key-change-in-production-1234567890",
+            ENCRYPTION_KEY="chave-de-criptografia-longa-suficiente-32-chars",
+        )
+
